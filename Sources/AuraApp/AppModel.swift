@@ -228,12 +228,15 @@ final class AppModel {
                 NSSound(named: "Funk")?.play()
                 ScanLog.shared.write("process", "scan \(n) warning: \(out.warnings.joined(separator: " "))")
             }
-            ScanLog.shared.write("process", "scan \(n): \(out.notes.joined(separator: "; ")); \(added) pages")
+            ScanLog.shared.write("process", "scan \(n): \(out.notes.joined(separator: "; ")); \(added) saved")
         } catch {
             status = "Capture failed: \(error)"
             ScanLog.shared.write("scan", "failed: \(error)")
         }
     }
+
+    /// Opens the folder with this run's raw captures, laser frames and processed pages.
+    func showCaptures() { NSWorkspace.shared.open(workDir) }
 
     func select(_ id: ScannedPage.ID?) {
         selection = id

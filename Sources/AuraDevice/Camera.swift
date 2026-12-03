@@ -1,4 +1,5 @@
-@preconcurrency import AVFoundation
+@preconcurrency import AuraCore
+import AVFoundation
 import CoreImage
 import CoreMedia
 import Foundation
@@ -77,6 +78,16 @@ public final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBuffer
     public var onFrame: ((CVPixelBuffer) -> Void)?
     public private(set) var activeFormat: CameraFormat?
     private let preferred: (width: Int, height: Int)?
+    /// Size of the format last selected, the time of that selection, and whether this session holds the device lock.
+    /// On macOS the session re-applies its preset (1920x1080 on the Aura) whenever it reconfigures, e.g. when a
+    /// preview layer attaches; holding the configuration lock while running keeps the chosen format.
+    private var desired: (width: Int, height: Int)?
+    private var lastSelect = Date.distantPast
+    private var holdsLock = false
+    private var loggedFirstFrame = false
+    private let stateLock = NSLock()
+    /// Size of the last frame delivered.
+    public private(set) var frameSize: (width: Int, height: Int)?
 
     public init(device: AVCaptureDevice, preferred: (width: Int, height: Int)? = nil) throws {
         self.device = device
@@ -112,9 +123,12 @@ public final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBuffer
             pick = fmts.max { area($0) < area($1) }
         }
         guard let f = pick else { throw ScanErrorDevice("No camera format \(preferred.map { "\($0.width)x\($0.height)" } ?? "")") }
-        try device.lockForConfiguration()
+        stateLock.lock(); defer { stateLock.unlock() }
+        if !holdsLock { try device.lockForConfiguration(); holdsLock = true }   // kept until stop()
         device.activeFormat = f
-        device.unlockForConfiguration()
+        let d = CMVideoFormatDescriptionGetDimensions(f.formatDescription)
+        desired = (Int(d.width), Int(d.height))
+        lastSelect = Date()
         activeFormat = Camera.formats(of: device).first {
             let d = CMVideoFormatDescriptionGetDimensions(f.formatDescription)
             return $0.width == Int(d.width) && $0.height == Int(d.height)
@@ -129,7 +143,30 @@ public final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBuffer
             try? self.select(preferred: self.preferred)
         }
     }
-    public func stop() { queue.async { self.session.stopRunning() } }
+    public func stop() {
+        queue.async {
+            self.session.stopRunning()
+            self.stateLock.lock()
+            if self.holdsLock { self.device.unlockForConfiguration(); self.holdsLock = false }
+            self.stateLock.unlock()
+        }
+    }
+
+    /// Safety net: frames of another size than the selected format for more than 1.5 s mean the session changed the
+    /// format behind our back; select it again.
+    private func checkFrameSize(_ pb: CVPixelBuffer) {
+        let w = CVPixelBufferGetWidth(pb), h = CVPixelBufferGetHeight(pb)
+        stateLock.lock()
+        frameSize = (w, h)
+        let want = desired, since = Date().timeIntervalSince(lastSelect), first = !loggedFirstFrame
+        loggedFirstFrame = true
+        stateLock.unlock()
+        if first { ScanLog.shared.write("camera", "first frame \(w)x\(h), format \(want.map { "\($0.width)x\($0.height)" } ?? "?")") }
+        guard let want, want.width != w || want.height != h, since > 1.5 else { return }
+        ScanLog.shared.write("camera", "frames are \(w)x\(h), selected \(want.width)x\(want.height): selecting again")
+        stateLock.lock(); lastSelect = Date(); stateLock.unlock()
+        queue.async { try? self.select(preferred: want) }
+    }
 
     /// The next frame as a CGImage (times out after `timeout` seconds).
     public func grab(timeout: TimeInterval = 10) async throws -> CGImage {
@@ -148,6 +185,7 @@ public final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBuffer
 
     public func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         guard let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        checkFrameSize(pb)
         onFrame?(pb)
         lock.lock()
         let w = Array(waiters.values)
