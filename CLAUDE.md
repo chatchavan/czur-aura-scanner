@@ -31,7 +31,7 @@ sheets work on the recorded scans (`docs-dev/flattening.md`). First in-app run o
 - `Sources/aura`: CLI.
 
 ## Commands
-- `swift build`, `swift test --no-parallel` (47 tests, no hardware). After a build look for `error` in the output.
+- `swift build`, `swift test --no-parallel` (49 tests, no hardware). After a build look for `error` in the output.
 - App: double-click `Ω build Aura Scanner.command` or `scripts/build-app.sh run [--camera C922]` -> `build/Aura Scanner.app`
 - App icon: `swift scripts/make-icon.swift scripts/AppIcon.icns [docs-dev/app-icon-512.png]` (Lucide SVGs in `scripts/icon/`, ISC).
   (CLI inside at `Contents/Helpers/aura`). `--camera <name>` uses another webcam instead of the Aura.

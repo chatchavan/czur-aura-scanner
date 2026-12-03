@@ -120,7 +120,9 @@ public enum LaserLines {
 
     /// Connected red segments with one sub-pixel y per column.
     /// `ignore`: pixels to leave out (1), e.g. red printing on the page (`printMask`).
-    public static func segments(_ bmp: Bitmap, threshold: Float = 70, minWidth: Int = 25, ignore: [UInt8]? = nil) -> [Segment] {
+    /// `threshold` 45 (was 70): the laser is faint on the outer part of a page far from the centre (redness 45-70
+    /// between letters); at 70 a quarter of the line went unseen there and the outer strip was guessed (2026-12-03).
+    public static func segments(_ bmp: Bitmap, threshold: Float = 45, minWidth: Int = 25, ignore: [UInt8]? = nil) -> [Segment] {
         let w = bmp.width, h = bmp.height
         var red = [Float](repeating: 0, count: w * h)
         bmp.pixels.withUnsafeBufferPointer { p in
@@ -173,7 +175,9 @@ public enum LaserLines {
 
     /// Finds the laser lines. Baselines come from the flat mat at both image edges; every other segment belongs to
     /// the line whose baseline is the nearest one at or below it (a raised page only moves a line up).
-    public static func detect(_ bmp: Bitmap, edgeFraction: Double = 0.06, ignore: [UInt8]? = nil) -> LaserScan? {
+    /// `calibrated`: the known mat lines (`AuraGeometry.baselines`) instead of the ones found at the image edges.
+    public static func detect(_ bmp: Bitmap, edgeFraction: Double = 0.06, ignore: [UInt8]? = nil,
+                              calibrated: [(slope: Double, intercept: Double)]? = nil) -> LaserScan? {
         let w = bmp.width
         let segs = segments(bmp, ignore: ignore)
         let edgeL = Int(edgeFraction * Double(w)), edgeR = w - edgeL
@@ -207,6 +211,7 @@ public enum LaserLines {
         bases.sort { $0.intercept < $1.intercept }
         // drop baselines closer than tol to another (duplicates from broken segments)
         bases = bases.enumerated().filter { i, b in i == 0 || b.intercept - bases[i - 1].intercept > tol }.map { $0.1 }
+        if let cal = calibrated, !cal.isEmpty { bases = cal.sorted { $0.intercept < $1.intercept } }
         let n = bases.count
         guard n >= 1 else { return nil }
         var assigned = [[Segment]](repeating: [], count: n)

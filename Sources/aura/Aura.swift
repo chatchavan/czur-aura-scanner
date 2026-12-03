@@ -405,7 +405,14 @@ struct Laser: ParsableCommand {
         for s in segs.sorted(by: { $0.xs[0] < $1.xs[0] }) {
             print(String(format: "  x %4d-%4d  y %6.1f -> %6.1f", s.xs.first!, s.xs.last!, s.ys.first!, s.ys.last!))
         }
-        guard let scan = LaserLines.detect(bmp, ignore: ignore) else { print("no lines"); return }
+        if let found = LaserLines.detect(bmp, ignore: ignore) {
+            for (i, b) in found.baselines.enumerated() {
+                print(String(format: "line %d: mat ends found at y = %.4f x + %.1f", i, b.slope, b.intercept))
+            }
+        }
+        guard let scan = LaserLines.detect(bmp, ignore: ignore,
+                                           calibrated: AuraGeometry().baselines(width: bmp.width, height: bmp.height))
+        else { print("no lines"); return }
         if let o = overlay {
             let w = bmp.width
             func put(_ x: Int, _ y: Int, _ c: (UInt8, UInt8, UInt8)) {

@@ -10,7 +10,30 @@ public struct AuraGeometry: Sendable, Equatable {
     /// Camera height above the mat (mm), for the perspective of raised pages. 260 fits best on T3/T4 with both the
     /// 16:9 and the 4:3 preview (text-line fan over the page height, 2026-12-03); a fitted value, not a measured one.
     public var cameraHeight = 260.0
+    /// Where each laser line meets the flat mat in a 4:3 preview frame scaled to 1536x1152 (slope, intercept): a device
+    /// constant, the same in all nine scans with both mat ends visible (2026-12-03, within 0.5 px). Detecting it per
+    /// scan failed when the book covered the mat ends: the line on a page edge was taken for the mat (6 px too high)
+    /// and the missing right end made the line level, so heights came out up to 11 px of laser displacement too low
+    /// toward the right page's outer edge (wobbly right pages, 2026-12-03 run 124249Z). Nil: detect per scan.
+    public var matBaselines: [SIMD2<Double>]? = [SIMD2(0.00402, 429.7), SIMD2(0.00173, 600.6), SIMD2(-0.00104, 752.25)]
     public init() {}
+
+    /// `matBaselines` for a laser frame of this size, turned like `Bitmap.rotated(counterClockwiseDegrees:)`.
+    /// Nil for frames that are not 4:3 (the 16:9 preview is a crop: detected per scan).
+    public func baselines(width w: Int, height h: Int, rotatedBy deg: Double = 0) -> [(slope: Double, intercept: Double)]? {
+        guard let mb = matBaselines, w * 3 == h * 4 else { return nil }
+        let k = Double(w) / 1536, t = deg * .pi / 180, c = cos(t), sn = sin(t)
+        let cx = Double(w) / 2, cy = Double(h) / 2
+        func turn(_ x: Double, _ y: Double) -> (Double, Double) {
+            let sx = x - cx, sy = y - cy
+            return (sx * c + sy * sn + cx, -sx * sn + sy * c + cy)
+        }
+        return mb.map { b in
+            let (x0, y0) = turn(0, b.y * k), (x1, y1) = turn(Double(w), (b.x * 1536 + b.y) * k)
+            let s = (y1 - y0) / (x1 - x0)
+            return (s, y0 - s * x0)
+        }
+    }
 }
 
 /// Maps preview-frame pixels to still pixels: still = preview * scale + offset. A 4:3 preview is the whole sensor;
@@ -131,12 +154,13 @@ public enum BookFlattener {
                                cues: [[SIMD2<Double>]] = []) -> Result? {
         // The model assumes a vertical spine (height filled in per column, pages unrolled along rows). A book lying
         // turned (7° on 2026-12-03) made the text wobble at the laser lines: turn all pictures upright first.
-        if let scan = LaserLines.detect(laserFrame), let tilt = spineTilt(scan), abs(tilt) > 1 {
+        if let scan = LaserLines.detect(laserFrame, calibrated: g.baselines(width: laserFrame.width, height: laserFrame.height)), let tilt = spineTilt(scan), abs(tilt) > 1 {
             // rotated(counterClockwiseDegrees:) on y-down images; pick the direction that makes the spine vertical
             let fill: (UInt8, UInt8, UInt8) = (0, 0, 0)
             var best: (deg: Double, residual: Double) = (0, abs(tilt))
             for deg in [tilt, -tilt] {
-                if let s2 = LaserLines.detect(laserFrame.rotated(counterClockwiseDegrees: deg, fill: fill)),
+                if let s2 = LaserLines.detect(laserFrame.rotated(counterClockwiseDegrees: deg, fill: fill),
+                                              calibrated: g.baselines(width: laserFrame.width, height: laserFrame.height, rotatedBy: deg)),
                    let t2 = spineTilt(s2), abs(t2) < best.residual { best = (deg, abs(t2)) }
             }
             if best.deg != 0 {
@@ -150,7 +174,7 @@ public enum BookFlattener {
                 } }
                 guard var r = flattenUpright(still: turn(still), laserFrame: turn(laserFrame), cleanFrame: cleanFrame.map(turn),
                                              reference: refStill.map(turn), geometry: g, straightenText: straightenText,
-                                             cues: turnedCues) else { return nil }
+                                             cues: turnedCues, turned: best.deg) else { return nil }
                 r.spineDegrees = best.deg
                 return r
             }
@@ -176,13 +200,15 @@ public enum BookFlattener {
     }
 
     static func flattenUpright(still: Bitmap, laserFrame: Bitmap, cleanFrame: Bitmap?, reference refStill: Bitmap?,
-                               geometry g: AuraGeometry, straightenText: Bool, cues: [[SIMD2<Double>]]) -> Result? {
+                               geometry g: AuraGeometry, straightenText: Bool, cues: [[SIMD2<Double>]],
+                               turned deg: Double = 0) -> Result? {
+        let base = g.baselines(width: laserFrame.width, height: laserFrame.height, rotatedBy: deg)
         let map = FrameMapping(preview: (laserFrame.width, laserFrame.height), still: (still.width, still.height))
         // red printing (seen in the still, which has no laser) is left out of the line search
         let ref = reference(still: refStill ?? still, width: laserFrame.width, height: laserFrame.height, mapping: map)
         let ignore = LaserLines.printMask(reference: ref)
-        let plain = LaserLines.detect(laserFrame)
-        var scan = LaserLines.detect(laserFrame, ignore: ignore)
+        let plain = LaserLines.detect(laserFrame, calibrated: base)
+        var scan = LaserLines.detect(laserFrame, ignore: ignore, calibrated: base)
         if (scan?.lines.count ?? 0) < (plain?.lines.count ?? 0) { scan = plain }
         guard let scan, !scan.lines.isEmpty else { return nil }
         let mask = pageMask(cleanFrame ?? ref)

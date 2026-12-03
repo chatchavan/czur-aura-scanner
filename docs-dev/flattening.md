@@ -20,7 +20,15 @@ Measured on the Aura with the printed test pages (`Sample/targets/`); raw data i
 
 ## Model (`Sources/AuraCore/LaserLines.swift`, `BookFlattener.swift`)
 1. Red segments (relative redness, works on paper and on the black mat), connected components, one sub-pixel y per column.
-2. Baselines: the straight mat parts at both image edges, paired by nearest y. Every other segment belongs to the
+2. Baselines: where each line lies on the flat mat. A device constant (`AuraGeometry.matBaselines`, 4:3 preview
+   scaled to 1536x1152): y = 0.00402 x + 429.7, 0.00173 x + 600.6, -0.00104 x + 752.25, the same within 0.5 px in
+   all nine scans that showed both mat ends. Found per scan before (the 16:9 preview still is), the straight mat
+   parts at both image edges, paired by nearest y; that failed when the book covered the mat ends (run 124249Z: a
+   page edge taken for the mat, 6 px high, and no right end, so the line was taken as level): heights came out too
+   low toward the right page's outer edge, by up to 11 px of displacement, and right pages wobbled whichever test
+   page lay there. Red pixels count from redness 45 (was 70: the laser is faint toward a page's outer edge, a
+   quarter of each line went unseen there; now 2-18 %).
+   Before: the straight mat parts at both image edges, paired by nearest y. Every other segment belongs to the
    line whose baseline is the nearest one at or below it (a raised page only moves a line up). Red in the still (which
    has no laser), resampled to the frame, is left out first (`printMask`: red print, skin).
 3. Per line, the segments form one left-to-right chain: the chain covering the most columns, where each vertical jump

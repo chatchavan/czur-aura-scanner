@@ -39,6 +39,21 @@ struct LaserLineTests {
         return Bitmap(width: w, height: h, pixels: px)
     }
 
+    /// The synthetic frame is 4:3 but its lines are not the Aura's: find the mat lines in it.
+    static let detected: AuraGeometry = { var g = AuraGeometry(); g.matBaselines = nil; return g }()
+
+    @Test func calibratedMatLinesScaleAndTurn() throws {
+        let g = AuraGeometry()
+        let b = try #require(g.baselines(width: 768, height: 576))
+        #expect(abs(b[0].intercept - 429.7 / 2) < 0.01 && abs(b[0].slope - 0.00402) < 1e-6)
+        #expect(g.baselines(width: 1920, height: 1080) == nil)
+        // turned 2°: a point on the mat line, turned like the frame, lies on the turned line
+        let t = try #require(g.baselines(width: 1536, height: 1152, rotatedBy: 2))
+        let a = 2 * Double.pi / 180, (x, y) = (300.0, 0.00402 * 300 + 429.7), (sx, sy) = (x - 768, y - 576)
+        let (tx, ty) = (sx * cos(a) + sy * sin(a) + 768, -sx * sin(a) + sy * cos(a) + 576)
+        #expect(abs(t[0].slope * tx + t[0].intercept - ty) < 0.01)
+    }
+
     @Test func syntheticBumpIsMeasured() throws {
         let scan = try #require(LaserLines.detect(Self.synthetic()))
         #expect(scan.lines.count == 3)
@@ -51,7 +66,7 @@ struct LaserLineTests {
 
     @Test func flatteningUnrollsTheBump() throws {
         let frame = Self.synthetic(bump: 40)
-        let f = try #require(BookFlattener.flatten(still: frame, laserFrame: frame))
+        let f = try #require(BookFlattener.flatten(still: frame, laserFrame: frame, geometry: Self.detected))
         // the unrolled page is wider than the projected one
         #expect(f.image.width > frame.width)
         #expect(f.maxHeightMM > 5)
