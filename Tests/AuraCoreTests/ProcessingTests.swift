@@ -216,3 +216,15 @@ struct LaserChainTests {
         #expect(without < withPrint)
     }
 }
+
+struct BookModeSheetTests {
+    /// A flat sheet in book mode (straight laser lines, no gutter) stays one page.
+    @Test func flatSheetIsNotSplit() throws {
+        let frame = LaserLineTests.synthetic(bump: 0)
+        let img = try #require(frame.cgImage())
+        var o = ScanProcessor.Options(); o.removeFingers = false; o.deskew = false
+        let out = try ScanProcessor.process(still: img, laserFrame: img, mode: .book, options: o)
+        #expect(out.pages.count == 1, "\(out.notes)")
+        #expect(out.warnings.isEmpty)
+    }
+}

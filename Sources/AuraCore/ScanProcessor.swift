@@ -24,6 +24,8 @@ public enum ScanProcessor {
 
     /// Share of a laser line (on the page) that was not seen and had to be interpolated, from which a scan gets a
     /// warning: long interpolated stretches miss the page's real shape.
+    /// Below this height (mm) and without a gutter, a book-mode capture is a flat sheet.
+    public static let flatSheetMM = 8.0
     public static let gapLimit = 0.3   // measured: T3/T4 9-12 %, magazine with a picture 24 % (still fine)
     public static let gapWarning =
         "Parts of a laser line could not be seen (red or dark printing, or hands on the page), so the flattening may be off there. Move the book up or down a little and scan again."
@@ -38,6 +40,7 @@ public enum ScanProcessor {
     public static func process(still: CGImage, secondStill: CGImage? = nil, laserFrame: CGImage?, cleanFrame: CGImage? = nil,
                                mode: Mode, options o: Options = Options()) throws -> Output {
         var bmp = try Bitmap(cgImage: still)
+        let firstShot = bmp   // as photographed with the laser frame (hands included)
         var still = still
         var notes: [String] = []
         var warnings: [String] = []
@@ -52,14 +55,25 @@ public enum ScanProcessor {
             }
         }
         var pages: [Bitmap]
+        func sheet() throws -> [Bitmap] {
+            if let c = PageProcessing.sheetCorners(bmp), let img = PageProcessing.straightenSheet(still, corners: c) {
+                notes.append("sheet found")
+                return [try Bitmap(cgImage: img)]
+            }
+            notes.append("no sheet found: kept the whole picture")
+            return [bmp]
+        }
         switch mode {
         case .book:
             var spread: Bitmap
             var gutter: Int?
+            var flatSheet = false
             if let lf = laserFrame, let flat = BookFlattener.flatten(
                 still: bmp, laserFrame: try Bitmap(cgImage: lf), cleanFrame: try cleanFrame.map(Bitmap.init(cgImage:)),
-                geometry: o.geometry) {
+                reference: secondStill == nil ? nil : firstShot, geometry: o.geometry) {
                 spread = flat.image; gutter = flat.gutterX
+                // a single sheet lying flat (T1 in book mode, 2026-12-03: 3 mm, no gutter) is not split
+                flatSheet = flat.gutterX == nil && flat.maxHeightMM < flatSheetMM
                 notes.append(String(format: "flattened (page up to %.0f mm high)", flat.maxHeightMM))
                 notes.append(String(format: "longest unseen laser stretch %.0f%% of a line", flat.gapShare * 100))
                 if flat.gapShare >= gapLimit { warnings.append(gapWarning) }
@@ -70,20 +84,20 @@ public enum ScanProcessor {
                 spread = bmp
                 notes.append(laserFrame == nil ? "no laser frame: not flattened" : "laser lines not found: not flattened")
             }
-            if let b = PageProcessing.paperBounds(spread) {
-                if let g = gutter { gutter = g - b.x }
-                spread = spread.cropped(to: b)
-            }
-            pages = PageProcessing.splitSpread(spread, gutterX: gutter)
-            notes.append("\(pages.count) page\(pages.count == 1 ? "" : "s")")
-        case .flat:
-            if let c = PageProcessing.sheetCorners(bmp), let img = PageProcessing.straightenSheet(still, corners: c) {
-                pages = [try Bitmap(cgImage: img)]
-                notes.append("sheet found")
+            if flatSheet {
+                notes.append("no book (flat, no gutter): one sheet")
+                warnings.removeAll()   // the laser result is not used for a flat sheet
+                pages = try sheet()
             } else {
-                pages = [bmp]
-                notes.append("no sheet found: kept the whole picture")
+                if let b = PageProcessing.paperBounds(spread) {
+                    if let g = gutter { gutter = g - b.x }
+                    spread = spread.cropped(to: b)
+                }
+                pages = PageProcessing.splitSpread(spread, gutterX: gutter)
+                notes.append("\(pages.count) page\(pages.count == 1 ? "" : "s")")
             }
+        case .flat:
+            pages = try sheet()
         }
         if o.removeFingers {
             var n = 0

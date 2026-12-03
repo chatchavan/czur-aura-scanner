@@ -55,6 +55,7 @@ struct ContentView: View {
             Image(decorative: img, scale: 1)
                 .resizable()
                 .aspectRatio(contentMode: .fit)
+                .overlay { CropOverlay(crop: model.selectedCrop) }
                 .padding(12)
         } else {
             placeholder("No page selected", system: "doc")
@@ -265,5 +266,25 @@ struct StatusBar: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 6)
         .background(.bar)
+    }
+}
+
+/// Dims the part of the page outside the crop and outlines what is kept.
+struct CropOverlay: View {
+    let crop: CGRect
+    var body: some View {
+        GeometryReader { g in
+            let r = CGRect(x: crop.minX * g.size.width, y: crop.minY * g.size.height,
+                           width: crop.width * g.size.width, height: crop.height * g.size.height)
+            if r.size != g.size {
+                Path { p in
+                    p.addRect(CGRect(origin: .zero, size: g.size))
+                    p.addRect(r)
+                }
+                .fill(Color.black.opacity(0.45), style: FillStyle(eoFill: true))
+                Rectangle().path(in: r).stroke(Color.accentColor, lineWidth: 1.5)
+            }
+        }
+        .allowsHitTesting(false)
     }
 }

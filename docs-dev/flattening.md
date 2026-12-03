@@ -69,6 +69,17 @@ and the T2 dot grid come out straight; red printing (a magazine illustration) ca
   covered in both shots go to the single-shot fill. Book mode uses the first shot's laser frame. On T6 (scans 17 + 18,
   bare fingers vs cots) the text under the lower fingers comes back unchanged; no ghosting (~2 s per page).
 
+## Scanner test session 2026-12-03 (app, 4:3 preview)
+Book: T2 + magazine twice (moved), T3/T4 twice: all flattened and split correctly, no warnings. Flat: T1 alone and
+held by hand (fingers removed), T6 two shots: clean. PDF export with OCR: text layer on every page. Fixed after it:
+- Two shots in book mode tore a page: the line search was masked with the merged photo, where the hands were already
+  replaced, so the laser on the fingers counted as page (71 mm). The first photo (hands included) is the reference now.
+- A flat sheet in book mode was split in two: no gutter and under 8 mm high now means one sheet (flat-mode crop).
+- The crop sliders looked like zoom (the cropped preview was scaled to fill the pane): the preview now shows the whole
+  page with the cut-off part dimmed.
+- A T1 held up by hand came out 231 x 327 mm (A4 is 210 x 297): a sheet lifted off the mat is closer to the camera;
+  flat mode does not correct the scale for that.
+
 ## Open
 - Verify the 4:3 preview mapping and the laser frame pick in the app (first scan with the new build).
 - The CZUR still protocol (0x17 still size, 0x0b/0x0d) is still unused: stills come from the largest AVFoundation format.

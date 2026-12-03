@@ -116,11 +116,13 @@ public enum BookFlattener {
 
     /// Flattens `still` using the laser lines found in `laserFrame` (a preview frame taken while the laser was on)
     /// and the page area from `cleanFrame` (a preview frame of the same scene without the laser, or nil).
-    public static func flatten(still: Bitmap, laserFrame: Bitmap, cleanFrame: Bitmap? = nil,
+    /// `reference`: the photo taken with the laser frame, if `still` was changed since (two-shot finger removal
+    /// replaces the hands, but the laser frame still shows them, so they must still be left out of the line search).
+    public static func flatten(still: Bitmap, laserFrame: Bitmap, cleanFrame: Bitmap? = nil, reference refStill: Bitmap? = nil,
                                geometry g: AuraGeometry = AuraGeometry()) -> Result? {
         let map = FrameMapping(preview: (laserFrame.width, laserFrame.height), still: (still.width, still.height))
         // red printing (seen in the still, which has no laser) is left out of the line search
-        let ref = reference(still: still, width: laserFrame.width, height: laserFrame.height, mapping: map)
+        let ref = reference(still: refStill ?? still, width: laserFrame.width, height: laserFrame.height, mapping: map)
         let ignore = LaserLines.printMask(reference: ref)
         let plain = LaserLines.detect(laserFrame)
         var scan = LaserLines.detect(laserFrame, ignore: ignore)

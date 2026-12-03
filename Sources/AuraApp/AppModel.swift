@@ -75,6 +75,8 @@ final class AppModel {
     }()
 
     var selectedIndex: Int? { pages.firstIndex { $0.id == selection } }
+    /// Crop of the selected page (normalised, top-left origin), for the preview overlay.
+    var selectedCrop: CGRect { selectedIndex.map { pages[$0].adjustments.crop } ?? CGRect(x: 0, y: 0, width: 1, height: 1) }
 
     func start() {
         ScanLog.shared.configure(enabled: true)
@@ -269,7 +271,10 @@ final class AppModel {
         guard let i = selectedIndex, let raw = try? PageEditor.loadImage(pages[i].rawURL) else {
             selectedPreview = nil; return
         }
-        selectedPreview = PageEditor.render(raw, pages[i].adjustments, maxSide: 1600)
+        // the big preview shows the whole page; the crop is drawn over it (cropping in the preview looked like zoom)
+        var uncropped = pages[i].adjustments
+        uncropped.crop = CGRect(x: 0, y: 0, width: 1, height: 1)
+        selectedPreview = PageEditor.render(raw, uncropped, maxSide: 1600)
         pages[i].thumbnail = PageEditor.render(raw, pages[i].adjustments, maxSide: 240)
     }
 

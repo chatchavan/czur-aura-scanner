@@ -31,7 +31,7 @@ sheets work on the recorded scans (`docs-dev/flattening.md`). First in-app run o
 - `Sources/aura`: CLI.
 
 ## Commands
-- `swift build`, `swift test --no-parallel` (43 tests, no hardware). After a build look for `error` in the output.
+- `swift build`, `swift test --no-parallel` (44 tests, no hardware). After a build look for `error` in the output.
 - App: double-click `Ω build Aura Scanner.command` or `scripts/build-app.sh run [--camera C922]` -> `build/Aura Scanner.app`
   (CLI inside at `Contents/Helpers/aura`). `--camera <name>` uses another webcam instead of the Aura.
 - Layout check without camera permission: `"build/Aura Scanner.app/Contents/MacOS/AuraScanner" --snapshot <dir> [--sample <folder of images>]`.
