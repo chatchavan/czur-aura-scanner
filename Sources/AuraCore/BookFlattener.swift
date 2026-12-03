@@ -36,6 +36,8 @@ public enum BookFlattener {
         public var maxHeightMM: Double
         /// The laser lines the height came from (laser frame coordinates).
         public var scan: LaserScan
+        /// The pictures were turned by this much (counter-clockwise, degrees) to make the spine vertical.
+        public var spineDegrees: Double = 0
         /// Longest interpolated stretch of a laser line, as a share of its length on the page, 0-1.
         public var gapShare: Double = 0
     }
@@ -120,6 +122,45 @@ public enum BookFlattener {
     /// replaces the hands, but the laser frame still shows them, so they must still be left out of the line search).
     public static func flatten(still: Bitmap, laserFrame: Bitmap, cleanFrame: Bitmap? = nil, reference refStill: Bitmap? = nil,
                                geometry g: AuraGeometry = AuraGeometry()) -> Result? {
+        // The model assumes a vertical spine (height filled in per column, pages unrolled along rows). A book lying
+        // turned (7° on 2026-12-03) made the text wobble at the laser lines: turn all pictures upright first.
+        if let scan = LaserLines.detect(laserFrame), let tilt = spineTilt(scan), abs(tilt) > 1 {
+            // rotated(counterClockwiseDegrees:) on y-down images; pick the direction that makes the spine vertical
+            let fill: (UInt8, UInt8, UInt8) = (0, 0, 0)
+            var best: (deg: Double, residual: Double) = (0, abs(tilt))
+            for deg in [tilt, -tilt] {
+                if let s2 = LaserLines.detect(laserFrame.rotated(counterClockwiseDegrees: deg, fill: fill)),
+                   let t2 = spineTilt(s2), abs(t2) < best.residual { best = (deg, abs(t2)) }
+            }
+            if best.deg != 0 {
+                let turn = { (b: Bitmap) in b.rotated(counterClockwiseDegrees: best.deg, fill: fill) }
+                guard var r = flattenUpright(still: turn(still), laserFrame: turn(laserFrame), cleanFrame: cleanFrame.map(turn),
+                                             reference: refStill.map(turn), geometry: g) else { return nil }
+                r.spineDegrees = best.deg
+                return r
+            }
+        }
+        return flattenUpright(still: still, laserFrame: laserFrame, cleanFrame: cleanFrame, reference: refStill, geometry: g)
+    }
+
+    /// Angle of the spine from vertical (degrees, x growing downwards is positive): a line through the gutter point
+    /// (valley of the displacement) of each laser line. Nil without at least two clear valleys.
+    static func spineTilt(_ scan: LaserScan) -> Double? {
+        var pts: [(x: Double, y: Double)] = []
+        for i in scan.lines.indices {
+            guard let gx = valley(scan.displacement(i)), !scan.lines[i][gx].isNaN else { continue }
+            pts.append((Double(gx), scan.lines[i][gx]))
+        }
+        guard pts.count >= 2 else { return nil }
+        let my = pts.map(\.y).reduce(0, +) / Double(pts.count), mx = pts.map(\.x).reduce(0, +) / Double(pts.count)
+        let syy = pts.map { ($0.y - my) * ($0.y - my) }.reduce(0, +)
+        guard syy > 100 else { return nil }
+        let b = pts.map { ($0.y - my) * ($0.x - mx) }.reduce(0, +) / syy
+        return atan(b) * 180 / .pi
+    }
+
+    static func flattenUpright(still: Bitmap, laserFrame: Bitmap, cleanFrame: Bitmap?, reference refStill: Bitmap?,
+                               geometry g: AuraGeometry) -> Result? {
         let map = FrameMapping(preview: (laserFrame.width, laserFrame.height), still: (still.width, still.height))
         // red printing (seen in the still, which has no laser) is left out of the line search
         let ref = reference(still: refStill ?? still, width: laserFrame.width, height: laserFrame.height, mapping: map)
@@ -160,114 +201,155 @@ public enum BookFlattener {
         let order = ly.indices.sorted { (ly[$0].reduce(0, +)) < (ly[$1].reduce(0, +)) }
         for x in 0..<w {
             let ys = order.map { ly[$0][x] }, zs = order.map { z[$0][x] }
-            var k = 0
-            for y in 0..<h {
-                let yy = Double(y)
-                while k < ys.count - 1 && yy > ys[k + 1] { k += 1 }
-                let v: Double
-                let n = ys.count
-                // beyond the outer lines: constant (continuing the trend made T3/T4 worse)
-                if yy <= ys[0] { v = zs[0] }
-                else if yy >= ys[n - 1] { v = zs[n - 1] }
-                else {
-                    let t = (yy - ys[k]) / max(ys[k + 1] - ys[k], 1e-6)
-                    v = zs[k] + (zs[k + 1] - zs[k]) * t
-                }
-                zf[y * w + x] = Float(v)
-            }
+            let col = smoothHeights(ys: ys, zs: zs, height: h)
+            for y in 0..<h { zf[y * w + x] = Float(col[y]) }
         }
         zf = boxBlur(zf, w, h, radius: 4)
-        // forward map: preview pixel -> flattened (u, v) in preview pixels
-        var U = [Float](repeating: 0, count: w * h), V = [Float](repeating: 0, count: w * h)
         let H = Float(g.cameraHeight), S0 = Float(s0), fcx = Float(cx), fcy = Float(cy)
-        // each row is unrolled from the gutter: the page width is fixed at the spine, while the arc length across
-        // the gutter's wall changes from row to row (anchoring at the frame centre sheared the far page edge)
+        // v: perspective removal along y, the same for both pages
+        var V = [Float](repeating: 0, count: w * h)
+        var vMin = Float.infinity, vMax = -Float.infinity
+        for y in 0..<h { for x in 0..<w {
+            let v = fcy + (Float(y) - fcy) * (1 - zf[y * w + x] / H)
+            V[y * w + x] = v; vMin = min(vMin, v); vMax = max(vMax, v)
+        } }
+        let nv = Int(vMax - vMin)
+        guard nv > 10 else { return nil }
+        // Each page is unrolled from its own crest (highest column) and rendered on its own. Unrolling from one
+        // column for the whole spread put the arc over the gutter wall into every row of one page; that arc is sharp
+        // at the laser lines and blunted between them, which slanted the text like italics around the lines.
         let prof = (0..<w).map { x in z.map { $0[x] }.reduce(0, +) / Double(z.count) }
         let gx = valley(prof)
-        // one column for all rows: per-row anchors jump between columns and tear the page
-        let mid = gx ?? w / 2
-        for y in 0..<h {
-            var acc: Float = 0
-            var prevQx: Float = 0, prevZ: Float = 0
-            var row = [Float](repeating: 0, count: w)
-            for x in 0..<w {
-                let zz = zf[y * w + x]
-                let k = 1 - zz / H
-                let qx = fcx + (Float(x) - fcx) * k
-                V[y * w + x] = fcy + (Float(y) - fcy) * k
-                if x > 0 {
-                    let dq = qx - prevQx, dz = (zz - prevZ) * S0
-                    acc += (dq * dq + dz * dz).squareRoot()
-                }
-                row[x] = acc
-                prevQx = qx; prevZ = zz
-            }
-            let shift = fcx - row[mid]
-            for x in 0..<w { U[y * w + x] = row[x] + shift }
+        func crest(_ r: Range<Int>) -> Int { r.max { prof[$0] < prof[$1] } ?? r.lowerBound }
+        let parts: [(Range<Int>, Int)]
+        if let gx, gx > 10, gx < w - 10 {
+            parts = [(0..<(gx + 1), crest(0..<gx)), (gx..<w, crest(gx..<w))]
+        } else {
+            parts = [(0..<w, crest(0..<w))]
         }
-        // output grid in preview units
-        var uMin = Float.infinity, uMax = -Float.infinity, vMin = Float.infinity, vMax = -Float.infinity
-        for i in 0..<(w * h) { uMin = min(uMin, U[i]); uMax = max(uMax, U[i]); vMin = min(vMin, V[i]); vMax = max(vMax, V[i]) }
-        let nu = Int(uMax - uMin), nv = Int(vMax - vMin)
-        guard nu > 10, nv > 10 else { return nil }
-        // invert rows: x(u) per source row
-        var Xs = [Float](repeating: 0, count: h * nu), Vs = [Float](repeating: 0, count: h * nu)
-        for y in 0..<h {
-            var x = 0
-            for j in 0..<nu {
-                let u = uMin + Float(j)
-                while x < w - 2 && U[y * w + x + 1] < u { x += 1 }
-                let u0 = U[y * w + x], u1 = U[y * w + x + 1]
-                let t = u1 > u0 ? min(1, max(0, (u - u0) / (u1 - u0))) : 0
-                let xf = Float(x) + t
-                Xs[y * nu + j] = xf
-                let xi = min(w - 2, Int(xf)), tx = xf - Float(xi)
-                Vs[y * nu + j] = V[y * w + xi] * (1 - tx) + V[y * w + xi + 1] * tx
-            }
-        }
-        // invert columns: y(v) per output column
-        var mapX = [Float](repeating: -1, count: nv * nu), mapY = [Float](repeating: -1, count: nv * nu)
-        for j in 0..<nu {
-            var y = 0
-            for i in 0..<nv {
-                let v = vMin + Float(i)
-                while y < h - 2 && Vs[(y + 1) * nu + j] < v { y += 1 }
-                let v0 = Vs[y * nu + j], v1 = Vs[(y + 1) * nu + j]
-                if v < v0 - 0.5 || v > v1 + 0.5 && y >= h - 2 { continue }
-                let t = v1 > v0 ? min(1, max(0, (v - v0) / (v1 - v0))) : 0
-                let yf = Float(y) + t
-                mapY[i * nu + j] = yf
-                mapX[i * nu + j] = Xs[y * nu + j] * (1 - t) + Xs[(y + 1) * nu + j] * t
-            }
-        }
-        // render at still resolution
         let sc = Float(m.scale)
-        let ow = Int(Float(nu) * sc), oh = Int(Float(nv) * sc)
-        var out = [UInt8](repeating: 0, count: ow * oh * 4)
-        still.pixels.withUnsafeBufferPointer { src in
-            out.withUnsafeMutableBufferPointer { dst in
-                for oy in 0..<oh {
-                    let fv = Float(oy) / sc
-                    let i0 = min(nv - 2, Int(fv)), tv = fv - Float(i0)
-                    for ox in 0..<ow {
-                        let fu = Float(ox) / sc
-                        let j0 = min(nu - 2, Int(fu)), tu = fu - Float(j0)
-                        let a = i0 * nu + j0
-                        if mapX[a] < 0 || mapX[a + 1] < 0 || mapX[a + nu] < 0 || mapX[a + nu + 1] < 0 { continue }
-                        let px = bilerp(mapX, a, nu, tu, tv), py = bilerp(mapY, a, nu, tu, tv)
-                        let sx = Double(px) * m.scale + m.dx, sy = Double(py) * m.scale + m.dy
-                        sample(src, still.width, still.height, sx, sy, dst, (oy * ow + ox) * 4)
+        var images: [(px: [UInt8], w: Int)] = []
+        for (cols, anchor) in parts {
+            let x0 = cols.lowerBound, cw = cols.count
+            // u: arc length of (q_x, z) along each row, from the anchor column
+            var U = [Float](repeating: 0, count: h * cw)
+            for y in 0..<h {
+                var acc: Float = 0, prevQx: Float = 0, prevZ: Float = 0
+                var row = [Float](repeating: 0, count: cw)
+                for j in 0..<cw {
+                    let x = x0 + j, zz = zf[y * w + x]
+                    let qx = fcx + (Float(x) - fcx) * (1 - zz / H)
+                    if j > 0 { let dq = qx - prevQx, dz = (zz - prevZ) * S0; acc += (dq * dq + dz * dz).squareRoot() }
+                    row[j] = acc; prevQx = qx; prevZ = zz
+                }
+                let shift = row[anchor - x0]
+                for j in 0..<cw { U[y * cw + j] = row[j] - shift }
+            }
+            var uMin = Float.infinity, uMax = -Float.infinity
+            for u in U { uMin = min(uMin, u); uMax = max(uMax, u) }
+            let nu = Int(uMax - uMin)
+            guard nu > 10 else { continue }
+            // invert rows: x(u) per source row
+            var Xs = [Float](repeating: 0, count: h * nu), Vs = [Float](repeating: 0, count: h * nu)
+            for y in 0..<h {
+                var j = 0
+                for k in 0..<nu {
+                    let u = uMin + Float(k)
+                    while j < cw - 2 && U[y * cw + j + 1] < u { j += 1 }
+                    let u0 = U[y * cw + j], u1 = U[y * cw + j + 1]
+                    let t = u1 > u0 ? min(1, max(0, (u - u0) / (u1 - u0))) : 0
+                    let xf = Float(x0 + j) + t
+                    Xs[y * nu + k] = xf
+                    let xi = min(w - 2, Int(xf)), tx = xf - Float(xi)
+                    Vs[y * nu + k] = V[y * w + xi] * (1 - tx) + V[y * w + xi + 1] * tx
+                }
+            }
+            // invert columns: y(v) per output column
+            var mapX = [Float](repeating: -1, count: nv * nu), mapY = [Float](repeating: -1, count: nv * nu)
+            for k in 0..<nu {
+                var y = 0
+                for i in 0..<nv {
+                    let v = vMin + Float(i)
+                    while y < h - 2 && Vs[(y + 1) * nu + k] < v { y += 1 }
+                    let v0 = Vs[y * nu + k], v1 = Vs[(y + 1) * nu + k]
+                    if v < v0 - 0.5 || v > v1 + 0.5 && y >= h - 2 { continue }
+                    let t = v1 > v0 ? min(1, max(0, (v - v0) / (v1 - v0))) : 0
+                    mapY[i * nu + k] = Float(y) + t
+                    mapX[i * nu + k] = Xs[y * nu + k] * (1 - t) + Xs[(y + 1) * nu + k] * t
+                }
+            }
+            // render at still resolution
+            let ow = Int(Float(nu) * sc), oh = Int(Float(nv) * sc)
+            var out = [UInt8](repeating: 0, count: ow * oh * 4)
+            still.pixels.withUnsafeBufferPointer { src in
+                out.withUnsafeMutableBufferPointer { dst in
+                    for oy in 0..<oh {
+                        let fv = Float(oy) / sc
+                        let i0 = min(nv - 2, Int(fv)), tv = fv - Float(i0)
+                        for ox in 0..<ow {
+                            let fu = Float(ox) / sc
+                            let j0 = min(nu - 2, Int(fu)), tu = fu - Float(j0)
+                            let a = i0 * nu + j0
+                            if mapX[a] < 0 || mapX[a + 1] < 0 || mapX[a + nu] < 0 || mapX[a + nu + 1] < 0 { continue }
+                            let px = bilerp(mapX, a, nu, tu, tv), py = bilerp(mapY, a, nu, tu, tv)
+                            let sx = Double(px) * m.scale + m.dx, sy = Double(py) * m.scale + m.dy
+                            sample(src, still.width, still.height, sx, sy, dst, (oy * ow + ox) * 4)
+                        }
                     }
                 }
             }
+            images.append((out, ow))
         }
-        // gutter: the deepest valley of the height profile between the two page tops
-        var gutter: Int?
-        if let gx {
-            let yMid = min(h - 1, max(0, Int(cy)))
-            gutter = Int((U[yMid * w + gx] - uMin) * sc)
+        guard !images.isEmpty else { return nil }
+        // the spread: the pages side by side, the gutter between them
+        let oh = Int(Float(nv) * sc), total = images.reduce(0) { $0 + $1.w }
+        var spread = [UInt8](repeating: 0, count: total * oh * 4)
+        var xo = 0
+        for im in images {
+            for y in 0..<oh {
+                let d = (y * total + xo) * 4, sidx = y * im.w * 4
+                spread.replaceSubrange(d..<(d + im.w * 4), with: im.px[sidx..<(sidx + im.w * 4)])
+            }
+            xo += im.w
         }
-        return Result(image: Bitmap(width: ow, height: oh, pixels: out), gutterX: gutter, maxHeightMM: maxZ, scan: scan)
+        let gutter: Int? = images.count == 2 ? images[0].w : nil
+        return Result(image: Bitmap(width: total, height: oh, pixels: spread), gutterX: gutter, maxHeightMM: maxZ, scan: scan)
+    }
+
+    /// Height along one column from the heights at the laser lines (`ys` ascending). Cubic Hermite between the lines
+    /// (Catmull-Rom slopes), so the height has no corner at a line: a corner there changes the unrolling abruptly and
+    /// shears the text into italics around the laser lines (T3/T4 2026-12-03). Beyond the outer lines the slope
+    /// fades out over half a line spacing. `linear`: the earlier piecewise-linear fill, constant outside.
+    static func smoothHeights(ys: [Double], zs: [Double], height h: Int, linear: Bool = false) -> [Double] {
+        let n = ys.count
+        var out = [Double](repeating: zs.first ?? 0, count: h)
+        guard n >= 2 else { return out }
+        // slopes at the lines
+        var d = [Double](repeating: 0, count: n)
+        for i in 0..<n {
+            let a = max(0, i - 1), b = min(n - 1, i + 1)
+            d[i] = (zs[b] - zs[a]) / max(ys[b] - ys[a], 1e-6)
+        }
+        d[0] *= 0.5; d[n - 1] *= 0.5   // damped at the outer lines (continuing the trend fully made T3/T4 worse)
+        var k = 0
+        for y in 0..<h {
+            let yy = Double(y)
+            if yy <= ys[0] || yy >= ys[n - 1] {
+                let e = yy <= ys[0] ? 0 : n - 1
+                if linear { out[y] = zs[e]; continue }
+                let L = max(1, (ys[n - 1] - ys[0]) / Double(n - 1) / 2)
+                let dist = yy - ys[e]
+                out[y] = max(0, zs[e] + d[e] * L * (dist >= 0 ? 1 - exp(-dist / L) : -(1 - exp(dist / L))))
+                continue
+            }
+            while k < n - 2 && yy > ys[k + 1] { k += 1 }
+            let hk = max(ys[k + 1] - ys[k], 1e-6), t = (yy - ys[k]) / hk
+            if linear { out[y] = zs[k] + (zs[k + 1] - zs[k]) * t; continue }
+            let t2 = t * t, t3 = t2 * t
+            out[y] = max(0, (2 * t3 - 3 * t2 + 1) * zs[k] + (t3 - 2 * t2 + t) * hk * d[k]
+                         + (-2 * t3 + 3 * t2) * zs[k + 1] + (t3 - t2) * hk * d[k + 1])
+        }
+        return out
     }
 
     /// Longest stretch of a line's on-page columns where the laser was not seen (left out as red printing, hidden by

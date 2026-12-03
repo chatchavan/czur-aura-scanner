@@ -75,6 +75,7 @@ public enum ScanProcessor {
                 // a single sheet lying flat (T1 in book mode, 2026-12-03: 3 mm, no gutter) is not split
                 flatSheet = flat.gutterX == nil && flat.maxHeightMM < flatSheetMM
                 notes.append(String(format: "flattened (page up to %.0f mm high)", flat.maxHeightMM))
+                if flat.spineDegrees != 0 { notes.append(String(format: "book turned %.1f° upright", flat.spineDegrees)) }
                 notes.append(String(format: "longest unseen laser stretch %.0f%% of a line", flat.gapShare * 100))
                 if flat.gapShare >= gapLimit { warnings.append(gapWarning) }
                 if flat.scan.lines.count < 3 {
