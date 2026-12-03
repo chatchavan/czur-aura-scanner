@@ -39,6 +39,31 @@ struct Capture: Identifiable, Codable {
     var version = 0
 }
 
+/// captures.json in a run folder: the captures (raw files + options) and the page list (order, edits).
+/// Older runs wrote only the array of captures.
+struct RunManifest: Codable {
+    struct Page: Codable {
+        var file: String
+        var captureID: UUID?
+        var adjustments: PageAdjustments
+        var dpi: Int
+    }
+    var captures: [Capture]
+    var pages: [Page]
+}
+
+/// A run folder that can be opened again.
+struct RunInfo: Identifiable {
+    let url: URL
+    let date: Date
+    let scans: Int
+    var id: URL { url }
+    var title: String {
+        let f = DateFormatter(); f.dateStyle = .medium; f.timeStyle = .short
+        return "\(f.string(from: date)) (\(scans) scan\(scans == 1 ? "" : "s"))"
+    }
+}
+
 /// One page: an image made from a capture (rewritten when the capture is processed again) plus its edits.
 struct ScannedPage: Identifiable, Equatable {
     let id = UUID()
@@ -84,15 +109,18 @@ final class AppModel {
     /// Preview of the selected page with its adjustments (scaled down).
     var selectedPreview: CGImage?
 
-    /// Raw captures of this run: ~/Library/Application Support/AuraScanner/captures/<run>/
-    let workDir: URL = {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("AuraScanner/captures", isDirectory: true)
+    /// All runs: ~/Library/Application Support/AuraScanner/captures/<run>/
+    static let runsDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        .appendingPathComponent("AuraScanner/captures", isDirectory: true)
+    /// Raw captures of this run; the folder is made on the first scan (no empty folders per launch).
+    private(set) var workDir: URL = AppModel.newRunDir()
+    /// Earlier runs (newest first), for File > Open Recent Run.
+    private(set) var recentRuns: [RunInfo] = []
+
+    static func newRunDir() -> URL {
         let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "")
-        let dir = base.appendingPathComponent(stamp, isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir
-    }()
+        return runsDir.appendingPathComponent(stamp, isDirectory: true)
+    }
 
     private var pollTimer: Timer?
     private var pedalTimer: Timer?
@@ -129,6 +157,7 @@ final class AppModel {
     func start() {
         ScanLog.shared.configure(enabled: true)
         ScanLog.shared.write("app", "start, captures in \(workDir.path)")
+        refreshRecentRuns()
         refreshDevice()
         pollTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refreshDevice() }
@@ -217,6 +246,7 @@ final class AppModel {
         warning = nil
         status = "Capturing…"
         do {
+            try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
             var laserURL: URL?, cleanURL: URL?
             if mode == .book && second == nil {
                 if trigger == .button, usbConnected { try? extensionUnit()?.send(.takePhoto) }   // lights the laser
@@ -375,15 +405,161 @@ final class AppModel {
         updateCaptureOptions { $0.cues.removeAll() }
     }
 
-    /// captures.json in the run folder: the raw files of each capture and its options.
+    /// captures.json in the run folder: the raw files of each capture, its options and the pages with their edits.
     private func saveManifest() {
+        guard !captures.isEmpty, FileManager.default.fileExists(atPath: workDir.path) else { return }
+        let m = RunManifest(captures: captures, pages: pages.map {
+            RunManifest.Page(file: $0.rawURL.lastPathComponent, captureID: $0.captureID, adjustments: $0.adjustments, dpi: $0.dpi)
+        })
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-        if let data = try? enc.encode(captures) { try? data.write(to: workDir.appendingPathComponent("captures.json")) }
+        if let data = try? enc.encode(m) { try? data.write(to: workDir.appendingPathComponent("captures.json"), options: .atomic) }
+    }
+
+    private var saveTask: Task<Void, Never>?
+    /// Saves after edits settle (sliders change the adjustments many times a second).
+    private func saveManifestSoon() {
+        saveTask?.cancel()
+        saveTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled else { return }
+            self?.saveManifest()
+        }
+    }
+
+    // MARK: Runs
+
+    func refreshRecentRuns() {
+        let fm = FileManager.default
+        let dirs = (try? fm.contentsOfDirectory(at: Self.runsDir, includingPropertiesForKeys: [.creationDateKey])) ?? []
+        recentRuns = dirs.compactMap { d -> RunInfo? in
+            guard d.standardizedFileURL != workDir.standardizedFileURL,
+                  let m = Self.readManifest(d), !m.captures.isEmpty else { return nil }
+            return RunInfo(url: d, date: Self.creationDate(d), scans: m.captures.count)
+        }.sorted { $0.date > $1.date }
+    }
+
+    /// The manifest of a run folder, with file URLs pointing into that folder (the folder may have moved).
+    static func readManifest(_ dir: URL) -> RunManifest? {
+        guard let data = try? Data(contentsOf: dir.appendingPathComponent("captures.json")) else { return nil }
+        let dec = JSONDecoder()
+        var m: RunManifest
+        if let full = try? dec.decode(RunManifest.self, from: data) { m = full }
+        else if let caps = try? dec.decode([Capture].self, from: data) { m = RunManifest(captures: caps, pages: []) }
+        else { return nil }
+        let here = { (u: URL) in dir.appendingPathComponent(u.lastPathComponent) }
+        for i in m.captures.indices {
+            var c = m.captures[i]
+            c = Capture(id: c.id, number: c.number, still: here(c.still), second: c.second.map(here), laser: c.laser.map(here),
+                        clean: c.clean.map(here), options: c.options, notes: c.notes, warnings: c.warnings, version: c.version)
+            m.captures[i] = c
+        }
+        return m
+    }
+
+    /// Starts an empty run (a new folder on the first scan).
+    func newRun() {
+        saveManifest()
+        resetRun(to: Self.newRunDir())
+        status = session == nil ? status : "New run. Press the pedal to scan."
+        refreshRecentRuns()
+    }
+
+    /// Opens an earlier run: its captures, pages and edits; captures without page files are processed again.
+    func openRun(_ dir: URL) {
+        guard let m = Self.readManifest(dir) else { status = "No scans found in \(dir.lastPathComponent)."; return }
+        saveManifest()
+        resetRun(to: dir)
+        captures = m.captures
+        captureCount = m.captures.map(\.number).max() ?? 0
+        let fm = FileManager.default
+        var list: [ScannedPage] = m.pages.compactMap { p in
+            let u = dir.appendingPathComponent(p.file)
+            guard fm.fileExists(atPath: u.path) else { return nil }
+            var page = ScannedPage(rawURL: u, dpi: p.dpi)
+            page.captureID = p.captureID; page.adjustments = p.adjustments
+            return page
+        }
+        var missing: [Capture.ID] = []
+        if m.pages.isEmpty {
+            // older manifest: the newest page files of each capture
+            let files = (try? fm.contentsOfDirectory(atPath: dir.path)) ?? []
+            for c in m.captures {
+                let mine = files.filter { $0.hasPrefix(String(format: "page-%03d-", c.number)) && $0.hasSuffix("-v\(c.version).png") }.sorted()
+                if mine.isEmpty { missing.append(c.id); continue }
+                for f in mine {
+                    let u = dir.appendingPathComponent(f)
+                    var page = ScannedPage(rawURL: u, dpi: 0)   // set with the thumbnail
+                    page.captureID = c.id
+                    list.append(page)
+                }
+            }
+        } else {
+            // page files gone (e.g. deleted in Finder): make them again; a capture without listed pages was removed
+            let found = Set(list.compactMap(\.captureID)), listed = Set(m.pages.compactMap(\.captureID))
+            missing = m.captures.map(\.id).filter { listed.contains($0) && !found.contains($0) }
+        }
+        pages = list
+        status = "Opened the run of \(RunInfo(url: dir, date: Self.creationDate(dir), scans: captures.count).title)."
+        refreshRecentRuns()
+        loadThumbnails()
+        if let first = pages.first { select(first.id) }
+        for id in missing { Task { await process(id) } }
+    }
+
+    /// When the run started: from the folder name (2026-12-03T124249Z), else the folder's creation date.
+    static func creationDate(_ u: URL) -> Date {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX"); f.timeZone = TimeZone(identifier: "UTC")
+        f.dateFormat = "yyyy-MM-dd'T'HHmmss'Z'"
+        return f.date(from: u.lastPathComponent)
+            ?? (try? u.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? Date()
+    }
+
+    /// Asks for a run folder (File > Open Run…).
+    func chooseRun() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.directoryURL = Self.runsDir
+        panel.prompt = "Open Run"
+        panel.message = "Choose a run folder (it contains captures.json)."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        openRun(url)
+    }
+
+    private func resetRun(to dir: URL) {
+        if markingCues { stopMarking() }
+        saveTask?.cancel()
+        pages = []; captures = []; selection = nil; processing = []
+        firstShot = nil; warning = nil; captureCount = 0; selectedPreview = nil
+        workDir = dir
+    }
+
+    /// Thumbnails (and the dpi of pages from older manifests) in the background.
+    private func loadThumbnails() {
+        let items = pages.map { ($0.id, $0.rawURL, $0.adjustments) }
+        Task {
+            for (id, url, adj) in items {
+                let r = await Task.detached { () -> (CGImage?, Int)? in
+                    guard let img = try? PageEditor.loadImage(url) else { return nil }
+                    return (PageEditor.render(img, adj, maxSide: 240), img.width)
+                }.value
+                guard let r, let i = pages.firstIndex(where: { $0.id == id }) else { continue }
+                pages[i].thumbnail = r.0
+                if pages[i].dpi == 0 {
+                    let c = captures.first { $0.id == pages[i].captureID }
+                    let w = c.flatMap { try? PageEditor.loadImage($0.still).width } ?? r.1
+                    pages[i].dpi = AuraModel.dpi(forImageWidth: w)
+                }
+            }
+        }
     }
 
     /// Opens the folder with this run's raw captures, laser frames and processed pages.
-    func showCaptures() { NSWorkspace.shared.open(workDir) }
+    func showCaptures() {
+        NSWorkspace.shared.open(FileManager.default.fileExists(atPath: workDir.path) ? workDir : Self.runsDir)
+    }
 
     func select(_ id: ScannedPage.ID?) {
         selection = id
@@ -394,6 +570,7 @@ final class AppModel {
     func deleteSelected() {
         guard let i = selectedIndex else { return }
         pages.remove(at: i)
+        saveManifestSoon()
         select(pages.isEmpty ? nil : pages[min(i, pages.count - 1)].id)
     }
 
@@ -402,11 +579,13 @@ final class AppModel {
         let j = i + delta
         guard pages.indices.contains(j) else { return }
         pages.swapAt(i, j)
+        saveManifestSoon()
     }
 
     func updateAdjustments(_ change: (inout PageAdjustments) -> Void) {
         guard let i = selectedIndex else { return }
         change(&pages[i].adjustments)
+        saveManifestSoon()
         refreshSelectedPreview()
     }
 

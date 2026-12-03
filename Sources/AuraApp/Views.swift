@@ -128,6 +128,10 @@ struct Sidebar: View {
                             Text("Move your fingers, then scan again for shot 2.").font(.caption).foregroundStyle(.orange)
                         }
                         Toggle("Show live picture", isOn: $showLive)
+                        Button("Open Earlier Run…") { model.chooseRun() }
+                            .buttonStyle(.link).font(.caption)
+                            .disabled(model.busy)
+                            .help("Opens the scans of an earlier run with their pages and edits (File > Open Recent Run)")
                         Button("Show Captures in Finder") { model.showCaptures() }
                             .buttonStyle(.link).font(.caption)
                             .help("Raw captures (capture-NNN.png), laser frames (laser-NNN.jpg) and processed pages (page-NNN-k.png) of this run")

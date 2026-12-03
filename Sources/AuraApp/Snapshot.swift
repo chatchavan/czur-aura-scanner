@@ -14,6 +14,15 @@ enum Snapshot {
         render(ContentView(model: model), to: dir.appendingPathComponent("1-empty.png"))
 
         guard let sample else { return }
+        // a run folder (captures.json): open it as File > Open Run does
+        if FileManager.default.fileExists(atPath: sample.appendingPathComponent("captures.json").path) {
+            model.openRun(sample)
+            RunLoop.main.run(until: Date().addingTimeInterval(4))   // thumbnails load in the background
+            render(ContentView(model: model), to: dir.appendingPathComponent("4-run.png"))
+            print("opened: \(model.captures.count) captures, \(model.pages.count) pages, " +
+                  "\(model.pages.filter { $0.thumbnail != nil }.count) thumbnails, dpi \(Set(model.pages.map(\.dpi)))")
+            return
+        }
         let files = ((try? FileManager.default.contentsOfDirectory(at: sample, includingPropertiesForKeys: nil)) ?? [])
             .filter { ["png", "jpg", "jpeg"].contains($0.pathExtension.lowercased()) }
             .sorted { $0.lastPathComponent < $1.lastPathComponent }

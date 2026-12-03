@@ -134,6 +134,11 @@ remove fingers, straighten, fill fingers from the second shot, and "Show origina
 raw files again in the background and replaces that scan's pages (`page-NNN-k-vV.png`, V = processing version; page
 edits are kept when the page count stays the same). CLI: `aura process --mode raw`, `--no-flatten`, `--no-split`,
 `--no-deskew`.
+Runs reopen (File > New Run / Open Run… / Open Recent Run, sidebar "Open Earlier Run…"): `captures.json` holds the
+captures and the page list (file, capture, edits, dpi; saved 0.5 s after an edit). File paths are taken relative to
+the folder, so a moved run still opens. Older manifests (only the capture array) open with each capture's newest page
+files; a capture whose listed page files are gone is processed again; a capture with no listed pages was removed by
+the user and stays removed. The run folder is made on the first scan (no empty folder per launch).
 
 ## Open
 - Local scale errors near the page's outer edge (see step 9); per-line laser gain from T2 on a book.

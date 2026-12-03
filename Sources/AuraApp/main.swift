@@ -11,7 +11,20 @@ struct AuraScannerApp: App {
                 .task { model.start() }
         }
         .commands {
-            CommandGroup(replacing: .newItem) {}
+            CommandGroup(replacing: .newItem) {
+                Button("New Run") { model.newRun() }
+                    .keyboardShortcut("n")
+                    .disabled(model.busy)
+                Button("Open Run…") { model.chooseRun() }
+                    .keyboardShortcut("o")
+                    .disabled(model.busy)
+                Menu("Open Recent Run") {
+                    ForEach(model.recentRuns.prefix(12)) { r in
+                        Button(r.title) { model.openRun(r.url) }
+                    }
+                }
+                .disabled(model.busy || model.recentRuns.isEmpty)
+            }
         }
     }
 }
