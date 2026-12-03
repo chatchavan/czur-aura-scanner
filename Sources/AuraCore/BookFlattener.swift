@@ -6,8 +6,9 @@ public struct AuraGeometry: Sendable, Equatable {
     public var stillPxPerMM = 8.92
     /// Laser triangulation: height (mm) = displacement (mm on the mat) / laserGain.
     public var laserGain = 0.75
-    /// Camera height above the mat (mm), for the perspective of raised pages.
-    public var cameraHeight = 300.0
+    /// Camera height above the mat (mm), for the perspective of raised pages. 260 fits best on T3/T4 with both the
+    /// 16:9 and the 4:3 preview (text-line fan over the page height, 2026-12-03); a fitted value, not a measured one.
+    public var cameraHeight = 260.0
     public init() {}
 }
 
@@ -35,6 +36,30 @@ public enum BookFlattener {
         public var maxHeightMM: Double
         /// The laser lines the height came from (laser frame coordinates).
         public var scan: LaserScan
+        /// Longest interpolated stretch of a laser line, as a share of its length on the page, 0-1.
+        public var gapShare: Double = 0
+    }
+
+    /// The still resampled to the laser frame's pixel grid (box average): the scene without the laser.
+    public static func reference(still: Bitmap, width w: Int, height h: Int, mapping m: FrameMapping) -> Bitmap {
+        var px = [UInt8](repeating: 255, count: w * h * 4)
+        let k = max(1, Int(m.scale.rounded(.down)))
+        still.pixels.withUnsafeBufferPointer { src in
+            for y in 0..<h { for x in 0..<w {
+                let sx0 = Int(Double(x) * m.scale + m.dx), sy0 = Int(Double(y) * m.scale + m.dy)
+                var r = 0, g = 0, b = 0, n = 0
+                for dy in 0..<k { for dx in 0..<k {
+                    let sx = sx0 + dx, sy = sy0 + dy
+                    guard sx >= 0, sy >= 0, sx < still.width, sy < still.height else { continue }
+                    let i = (sy * still.width + sx) * 4
+                    r += Int(src[i]); g += Int(src[i + 1]); b += Int(src[i + 2]); n += 1
+                } }
+                let o = (y * w + x) * 4
+                if n > 0 { px[o] = UInt8(r / n); px[o + 1] = UInt8(g / n); px[o + 2] = UInt8(b / n) }
+                else { px[o] = 0; px[o + 1] = 0; px[o + 2] = 0 }
+            } }
+        }
+        return Bitmap(width: w, height: h, pixels: px)
     }
 
     /// Bright page area of a frame (Otsu threshold, largest connected component, filled per column).
@@ -93,10 +118,18 @@ public enum BookFlattener {
     /// and the page area from `cleanFrame` (a preview frame of the same scene without the laser, or nil).
     public static func flatten(still: Bitmap, laserFrame: Bitmap, cleanFrame: Bitmap? = nil,
                                geometry g: AuraGeometry = AuraGeometry()) -> Result? {
-        guard let scan = LaserLines.detect(laserFrame), !scan.lines.isEmpty else { return nil }
         let map = FrameMapping(preview: (laserFrame.width, laserFrame.height), still: (still.width, still.height))
-        let mask = pageMask(cleanFrame ?? laserFrame)
-        return flatten(still: still, scan: scan, pageMask: mask, mapping: map, geometry: g)
+        // red printing (seen in the still, which has no laser) is left out of the line search
+        let ref = reference(still: still, width: laserFrame.width, height: laserFrame.height, mapping: map)
+        let ignore = LaserLines.printMask(reference: ref)
+        let plain = LaserLines.detect(laserFrame)
+        var scan = LaserLines.detect(laserFrame, ignore: ignore)
+        if (scan?.lines.count ?? 0) < (plain?.lines.count ?? 0) { scan = plain }
+        guard let scan, !scan.lines.isEmpty else { return nil }
+        let mask = pageMask(cleanFrame ?? ref)
+        guard var r = flatten(still: still, scan: scan, pageMask: mask, mapping: map, geometry: g) else { return nil }
+        r.gapShare = gapShare(scan: scan, pageMask: mask)
+        return r
     }
 
     public static func flatten(still: Bitmap, scan: LaserScan, pageMask mask: [UInt8], mapping m: FrameMapping,
@@ -130,8 +163,10 @@ public enum BookFlattener {
                 let yy = Double(y)
                 while k < ys.count - 1 && yy > ys[k + 1] { k += 1 }
                 let v: Double
+                let n = ys.count
+                // beyond the outer lines: constant (continuing the trend made T3/T4 worse)
                 if yy <= ys[0] { v = zs[0] }
-                else if yy >= ys[ys.count - 1] { v = zs[ys.count - 1] }
+                else if yy >= ys[n - 1] { v = zs[n - 1] }
                 else {
                     let t = (yy - ys[k]) / max(ys[k + 1] - ys[k], 1e-6)
                     v = zs[k] + (zs[k + 1] - zs[k]) * t
@@ -143,7 +178,12 @@ public enum BookFlattener {
         // forward map: preview pixel -> flattened (u, v) in preview pixels
         var U = [Float](repeating: 0, count: w * h), V = [Float](repeating: 0, count: w * h)
         let H = Float(g.cameraHeight), S0 = Float(s0), fcx = Float(cx), fcy = Float(cy)
-        let mid = w / 2
+        // each row is unrolled from the gutter: the page width is fixed at the spine, while the arc length across
+        // the gutter's wall changes from row to row (anchoring at the frame centre sheared the far page edge)
+        let prof = (0..<w).map { x in z.map { $0[x] }.reduce(0, +) / Double(z.count) }
+        let gx = valley(prof)
+        // one column for all rows: per-row anchors jump between columns and tear the page
+        let mid = gx ?? w / 2
         for y in 0..<h {
             var acc: Float = 0
             var prevQx: Float = 0, prevZ: Float = 0
@@ -221,12 +261,32 @@ public enum BookFlattener {
         }
         // gutter: the deepest valley of the height profile between the two page tops
         var gutter: Int?
-        let prof = (0..<w).map { x in z.map { $0[x] }.reduce(0, +) / Double(z.count) }
-        if let gx = valley(prof) {
-            let yMid = Int(cy)
+        if let gx {
+            let yMid = min(h - 1, max(0, Int(cy)))
             gutter = Int((U[yMid * w + gx] - uMin) * sc)
         }
         return Result(image: Bitmap(width: ow, height: oh, pixels: out), gutterX: gutter, maxHeightMM: maxZ, scan: scan)
+    }
+
+    /// Longest stretch of a line's on-page columns where the laser was not seen (left out as red printing, hidden by
+    /// pictures or hands) and the line was interpolated, as a share of the line's on-page length. Text only causes
+    /// short gaps; a picture or a hand causes a long one.
+    static func gapShare(scan: LaserScan, pageMask: [UInt8]) -> Double {
+        let w = scan.width, h = scan.height
+        var worst = 0.0
+        for i in scan.lines.indices where i < scan.measured.count {
+            var on = 0, run = 0, longest = 0
+            for x in 0..<w {
+                let y = scan.lines[i][x]
+                guard !y.isNaN else { continue }
+                let yc = min(h - 1, max(0, Int(y.rounded())))
+                guard pageMask[yc * w + x] == 1 else { continue }
+                on += 1
+                if !scan.measured[i][x] { run += 1; longest = max(longest, run) } else { run = 0 }
+            }
+            if on > 0 { worst = max(worst, Double(longest) / Double(on)) }
+        }
+        return worst
     }
 
     /// Lowest point between the two highest humps of a height profile (the gutter of an open book).

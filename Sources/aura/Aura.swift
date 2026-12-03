@@ -329,6 +329,8 @@ struct Process: ParsableCommand {
     @Option(help: "Preview frame of the same scene without the laser (page area).") var clean: String?
     @Option(help: "Output folder.") var out = "."
     @Flag(help: "Keep fingers.") var keepFingers = false
+    @Option(help: "Laser gain (height = displacement / gain), default from AuraGeometry.") var laserGain: Double?
+    @Option(help: "Camera height above the mat in mm, default from AuraGeometry.") var cameraHeight: Double?
     @Flag(help: "Also write the flattened spread before splitting.") var spread = false
 
     func run() throws {
@@ -336,6 +338,8 @@ struct Process: ParsableCommand {
         let load = { (p: String) throws -> CGImage in try PageEditor.loadImage(URL(fileURLWithPath: p)) }
         var o = ScanProcessor.Options()
         o.removeFingers = !keepFingers
+        if let v = laserGain { o.geometry.laserGain = v }
+        if let v = cameraHeight { o.geometry.cameraHeight = v }
         let t0 = Date()
         let r = try ScanProcessor.process(still: try load(still), secondStill: try second.map(load), laserFrame: try laser.map(load),
                                           cleanFrame: try clean.map(load), mode: m, options: o)
@@ -365,14 +369,35 @@ struct Laser: ParsableCommand {
     static let configuration = CommandConfiguration(abstract: "Find the laser lines in a preview frame and print them.")
     @Argument(help: "Frame image.") var frame: String
     @Option(help: "Frame of the same scene without the laser: count red printing along the lines.") var clean: String?
+    @Option(help: "The still of the same scene: leave its red printing out of the search (as the app does).") var still: String?
+    @Option(help: "Write the frame with the found lines (green), segments (blue) and left-out pixels (grey).") var overlay: String?
     func run() throws {
-        let bmp = try Bitmap.load(URL(fileURLWithPath: frame))
-        let segs = LaserLines.segments(bmp)
+        var bmp = try Bitmap.load(URL(fileURLWithPath: frame))
+        var ignore: [UInt8]?
+        if let st = still {
+            let sb = try Bitmap.load(URL(fileURLWithPath: st))
+            let map = FrameMapping(preview: (bmp.width, bmp.height), still: (sb.width, sb.height))
+            let ref = BookFlattener.reference(still: sb, width: bmp.width, height: bmp.height, mapping: map)
+            ignore = LaserLines.printMask(reference: ref)
+            print("left out: \(ignore!.reduce(0) { $0 + Int($1) }) px of red in the still")
+        }
+        let segs = LaserLines.segments(bmp, ignore: ignore)
         print("\(bmp.width)x\(bmp.height), red pixels \(LaserLines.redPixelCount(bmp)), \(segs.count) segments")
         for s in segs.sorted(by: { $0.xs[0] < $1.xs[0] }) {
             print(String(format: "  x %4d-%4d  y %6.1f -> %6.1f", s.xs.first!, s.xs.last!, s.ys.first!, s.ys.last!))
         }
-        guard let scan = LaserLines.detect(bmp) else { print("no lines"); return }
+        guard let scan = LaserLines.detect(bmp, ignore: ignore) else { print("no lines"); return }
+        if let o = overlay {
+            let w = bmp.width
+            func put(_ x: Int, _ y: Int, _ c: (UInt8, UInt8, UInt8)) {
+                guard x >= 0, y >= 0, x < w, y < bmp.height else { return }
+                let i = (y * w + x) * 4; bmp.pixels[i] = c.0; bmp.pixels[i + 1] = c.1; bmp.pixels[i + 2] = c.2
+            }
+            if let ig = ignore { for k in ig.indices where ig[k] == 1 { put(k % w, k / w, (128, 128, 128)) } }
+            for sg in segs { for (x, y) in zip(sg.xs, sg.ys) { put(x, Int(y.rounded()) + 3, (0, 0, 255)) } }
+            for l in scan.lines { for x in 0..<w where !l[x].isNaN { put(x, Int(l[x].rounded()), (0, 255, 0)) } }
+            if let img = bmp.cgImage() { try PageEditor.write(img, to: URL(fileURLWithPath: o)) }
+        }
         for i in scan.lines.indices {
             let d = scan.displacement(i)
             print(String(format: "line %d: baseline y = %.4f x + %.1f, max displacement %.1f px at x %d", i,

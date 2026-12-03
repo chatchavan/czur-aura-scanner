@@ -182,6 +182,9 @@ final class AppModel {
                     try? PageEditor.write(frames[i], to: workDir.appendingPathComponent(String(format: "laser-%03d.jpg", n)))
                 }
                 cleanFrame = frames.last
+                if let c = cleanFrame, frames.count > 1 {
+                    try? PageEditor.write(c, to: workDir.appendingPathComponent(String(format: "clean-%03d.jpg", n)))
+                }
                 ScanLog.shared.write("laser", "\(frames.count) frames, red \(scored.max() ?? 0)")
             }
             let previewSize = s.activeFormat.map { ($0.width, $0.height) }

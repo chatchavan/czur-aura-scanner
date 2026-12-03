@@ -21,15 +21,27 @@ Measured on the Aura with the printed test pages (`Sample/targets/`); raw data i
 ## Model (`Sources/AuraCore/LaserLines.swift`, `BookFlattener.swift`)
 1. Red segments (relative redness, works on paper and on the black mat), connected components, one sub-pixel y per column.
 2. Baselines: the straight mat parts at both image edges, paired by nearest y. Every other segment belongs to the
-   line whose baseline is the nearest one at or below it (a raised page only moves a line up). Median filter, outliers out.
-3. Height z = displacement / (px per mm) / `laserGain` (0.75), only where the line lies on the page.
-4. Height field: linear in y between the three lines, constant outside, box blur.
-5. Perspective removal with camera height `cameraHeight` (300 mm): q = c + (p - c)(1 - z/H).
-6. Unrolling: u = arc length along each row of (q_x, z); v = q_y. Inverted row by row, then column by column,
+   line whose baseline is the nearest one at or below it (a raised page only moves a line up). Red in the still (which
+   has no laser), resampled to the frame, is left out first (`printMask`: red print, skin).
+3. Per line, the segments form one left-to-right chain: the chain covering the most columns, where each vertical jump
+   costs one column per pixel (beyond a 1:2 slope over the gap). A real step (book edge, gutter) pays off; a detour
+   onto a red outline in a picture does not (magazine scan: the middle line had jumped 70 px onto a pink book
+   outline and stretched single letters). Median filter, outliers out; columns without samples are interpolated.
+4. Height z = displacement / (px per mm) / `laserGain` (0.75), only where the line lies on the page.
+5. Height field: linear in y between the three lines, constant outside (continuing the trend of the last two lines
+   made T3/T4 worse), box blur.
+6. Perspective removal with camera height `cameraHeight` (260 mm): q = c + (p - c)(1 - z/H).
+7. Unrolling: u = arc length along each row of (q_x, z), measured from one gutter column for all rows (from the frame
+   centre, the varying arc over the gutter wall sheared the far page edge; per-row gutter columns tore the page); v = q_y. Inverted row by row, then column by column,
    sampled from the full-resolution still.
-7. Gutter: deepest valley of the height profile between the two page tops; pages cropped to their paper.
+8. Gutter: deepest valley of the height profile between the two page tops; pages cropped to their paper.
 
-**Red printing warning** (`LaserLines.redPrintingNearLines`): red print can be taken for the laser. The frame
+**Warning** (since the red print is left out): the longest stretch of a line on the page where the laser was not seen
+(interpolated), as a share of the line; from 30 % the app warns "move the book up or down a little and scan again".
+Measured: T3/T4 9-12 % (gaps between words), magazine with a picture 24 % (flattened fine). Fewer than 3 lines also
+warns. The red-print count below is now only reported by `aura laser --clean`.
+
+**Red printing count** (`LaserLines.redPrintingNearLines`, earlier warning): red print can be taken for the laser. The frame
 without the laser (last frame of the burst, skipped if it still shows the laser) is searched for laser-like red
 (green/red < 0.55; skin is about 0.6-0.75) within 4 % of the frame height of each line. Red and skin pixels are
 grouped into blobs; a blob over 1 % of the frame with less than 20 % deep red is a hand and does not count. Measured
@@ -38,7 +50,9 @@ grouped into blobs; a blob over 1 % of the frame with less than 20 % deep red is
 up or down a little and scan again"; the pages are still kept. Fewer than 3 lines found also warns.
 
 `laserGain` and `cameraHeight` were fitted on T3/T4 in a book (grid search: text-line sharpness, crosshair spacing
-176 mm). On the flattened T3 page the top crosshairs measure about 176.7 mm (printed 176.0). Text lines on T3/T4
+176 mm). Refit 2026-12-03 on the app's 4:3 scan and the older 16:9 one: the text-line fan (tilt range over 8 bands
+of rows per page) is lowest along gain 0.75 / height 260 (sum over both pages 1.65 and 1.45, against 2.15 and 1.9 at
+300 mm). About 0.8° of fan per page remains that these two constants do not explain. On the flattened T3 page the top crosshairs measure about 176.7 mm (printed 176.0). Text lines on T3/T4
 and the T2 dot grid come out straight; red printing (a magazine illustration) can confuse the line detection.
 
 ## Flat sheets and fingers (`PageProcessing.swift`)

@@ -180,3 +180,39 @@ struct RedPrintingTests {
         #expect(LaserLines.redPrintingNearLines(clean: Self.clean(redPrint: false, hand: true), scan: scan) < limit)
     }
 }
+
+struct LaserChainTests {
+    /// The middle line is hidden over x 380-440 and a red outline sits 40 px above it there: the line must bridge
+    /// the gap instead of following the outline (magazine illustration, 2026-12-03).
+    @Test func lineIgnoresRedDetour() throws {
+        var bmp = LaserLineTests.synthetic()
+        let w = bmp.width
+        func y(_ x: Int) -> Double { 300 - 30 * sin(Double.pi * Double(x - 150) / 500) }
+        for x in 380..<440 {
+            for yy in Int(y(x)) - 3...Int(y(x)) + 3 { let i = (yy * w + x) * 4; bmp.pixels[i] = 235; bmp.pixels[i + 1] = 235; bmp.pixels[i + 2] = 235 }
+            for yy in Int(y(x)) - 41...Int(y(x)) - 39 { let i = (yy * w + x) * 4; bmp.pixels[i] = 255; bmp.pixels[i + 1] = 30; bmp.pixels[i + 2] = 40 }
+        }
+        let scan = try #require(LaserLines.detect(bmp))
+        #expect(scan.lines.count == 3)
+        #expect(abs(scan.lines[1][410] - y(410)) < 4, "line at \(scan.lines[1][410]), laser at \(y(410))")
+        #expect(scan.measured[1][410] == false)
+    }
+
+    /// Red print that is also in the still (the scene without the laser) is left out of the search.
+    @Test func printMaskLeavesOutRedPrint() throws {
+        var frame = LaserLineTests.synthetic(), still = LaserLineTests.synthetic(bump: 0)
+        let w = frame.width
+        // remove the laser from the "still": plain page and mat
+        for i in stride(from: 0, to: still.pixels.count, by: 4) where still.pixels[i] == 255 && still.pixels[i + 1] == 30 {
+            let x = (i / 4) % w, inside = x >= 150 && x < 650
+            still.pixels[i] = inside ? 235 : 20; still.pixels[i + 1] = inside ? 235 : 20; still.pixels[i + 2] = inside ? 235 : 20
+        }
+        // a red word on the page in both pictures, between the lines
+        for yy in 215..<222 { for x in 300..<500 {
+            for b in [0, 1] { let i = (yy * w + x) * 4; if b == 0 { frame.pixels[i] = 200; frame.pixels[i + 1] = 30; frame.pixels[i + 2] = 40 } else { still.pixels[i] = 200; still.pixels[i + 1] = 30; still.pixels[i + 2] = 40 } }
+        } }
+        let ignore = LaserLines.printMask(reference: still)
+        let withPrint = LaserLines.segments(frame).count, without = LaserLines.segments(frame, ignore: ignore).count
+        #expect(without < withPrint)
+    }
+}

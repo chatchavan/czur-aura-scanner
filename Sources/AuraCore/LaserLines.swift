@@ -11,6 +11,8 @@ public struct LaserScan: Sendable {
     public var lines: [[Double]]
     /// Straight line where each laser meets the flat mat: y = slope * x + intercept.
     public var baselines: [(slope: Double, intercept: Double)]
+    /// Per line and column: true where the laser was seen (false: interpolated).
+    public var measured: [[Bool]] = []
 
     public func baseline(_ i: Int, _ x: Double) -> Double { baselines[i].slope * x + baselines[i].intercept }
 
@@ -46,13 +48,20 @@ public enum LaserLines {
         return n
     }
 
-    /// Red printing on the page where the laser lines run, seen in a frame without the laser (`clean`, same scene).
-    /// Such print can be taken for the laser and bend the flattening. Returns the number of laser-like red pixels
-    /// (green/red below 0.55) within `band` (fraction of the frame height) of each line, scaled to a 1920x1080 frame.
-    /// Hands do not count: red and skin-coloured pixels are grouped into blobs, and large blobs that are mostly skin
-    /// (green/red about 0.6-0.75) are ignored (measured: hands 13 % of the frame, red-print blobs under 0.3 %).
-    public static func redPrintingNearLines(clean: Bitmap, scan: LaserScan, band: Double = 0.04,
-                                            threshold: Float = 70) -> Int {
+    /// Red printing (and skin) in a frame of the scene without the laser: everything the line detector could take for
+    /// the laser. Lower threshold than the detector (antialiased print edges), grown by `grow` pixels.
+    public static func printMask(reference ref: Bitmap, threshold: Float = 45, grow: Int = 2) -> [UInt8] {
+        var m = [UInt8](repeating: 0, count: ref.width * ref.height)
+        ref.pixels.withUnsafeBufferPointer { p in
+            for k in 0..<(ref.width * ref.height) where redness(Int(p[k * 4]), Int(p[k * 4 + 1]), Int(p[k * 4 + 2])) > threshold { m[k] = 1 }
+        }
+        return Morphology.dilate(m, ref.width, ref.height, radius: grow)
+    }
+
+    /// Laser-like red that is not part of a hand: 1 where red printing is. Red and skin-coloured pixels are grouped
+    /// into blobs; a blob over 1 % of the frame with less than 20 % deep red is a hand (measured: hands 13 % of the
+    /// frame, red-print blobs under 0.3 %). Laser-like red: green/red below 0.55 (skin is about 0.6-0.75).
+    public static func redPrint(reference clean: Bitmap, threshold: Float = 70) -> [UInt8] {
         let w = clean.width, h = clean.height
         // 2 = laser-like red, 1 = skin or other warm colour
         var cls = [UInt8](repeating: 0, count: w * h)
@@ -65,7 +74,6 @@ public enum LaserLines {
         }
         var mask = cls.map { $0 > 0 ? UInt8(1) : 0 }
         mask = Morphology.close(mask, w, h, radius: 2)
-        // keep the laser-red pixels of blobs that are mostly laser-red (print), drop those of skin blobs (hands)
         var isPrint = [UInt8](repeating: 0, count: w * h)
         var seen = [UInt8](repeating: 0, count: w * h)
         var stack: [Int] = []
@@ -80,10 +88,18 @@ public enum LaserLines {
                     if mask[q] == 1 && seen[q] == 0 { seen[q] = 1; stack.append(q) }
                 }
             }
-            // a hand is one large blob (over 1 % of the frame) with little deep red; print comes in small blobs
             let hand = pts.count > (w * h) / 100 && red * 5 < pts.count
             if !hand { for p in pts where cls[p] == 2 { isPrint[p] = 1 } }
         }
+        return isPrint
+    }
+
+    /// Red printing on the page where the laser lines run, seen in a frame without the laser (`clean`, same scene).
+    /// Returns the number of red-print pixels (`redPrint`) within `band` (fraction of the frame height) of each line,
+    /// scaled to a 1920x1080 frame.
+    public static func redPrintingNearLines(clean: Bitmap, scan: LaserScan, band: Double = 0.04) -> Int {
+        let w = clean.width, h = clean.height
+        var isPrint = redPrint(reference: clean)
         let sx = Double(w) / Double(scan.width), sy = Double(h) / Double(scan.height)
         let b = max(2, Int(band * Double(h)))
         var n = 0
@@ -103,12 +119,14 @@ public enum LaserLines {
     public struct Segment: Sendable { public var xs: [Int]; public var ys: [Double] }
 
     /// Connected red segments with one sub-pixel y per column.
-    public static func segments(_ bmp: Bitmap, threshold: Float = 70, minWidth: Int = 25) -> [Segment] {
+    /// `ignore`: pixels to leave out (1), e.g. red printing on the page (`printMask`).
+    public static func segments(_ bmp: Bitmap, threshold: Float = 70, minWidth: Int = 25, ignore: [UInt8]? = nil) -> [Segment] {
         let w = bmp.width, h = bmp.height
         var red = [Float](repeating: 0, count: w * h)
         bmp.pixels.withUnsafeBufferPointer { p in
             for i in 0..<(w * h) { red[i] = redness(Int(p[i * 4]), Int(p[i * 4 + 1]), Int(p[i * 4 + 2])) }
         }
+        if let ig = ignore, ig.count == w * h { for i in 0..<(w * h) where ig[i] == 1 { red[i] = 0 } }
         // mask, closed with a 5x5 square (dilate then erode)
         var mask = [UInt8](repeating: 0, count: w * h)
         for i in 0..<(w * h) where red[i] > threshold { mask[i] = 1 }
@@ -155,9 +173,9 @@ public enum LaserLines {
 
     /// Finds the laser lines. Baselines come from the flat mat at both image edges; every other segment belongs to
     /// the line whose baseline is the nearest one at or below it (a raised page only moves a line up).
-    public static func detect(_ bmp: Bitmap, edgeFraction: Double = 0.06) -> LaserScan? {
+    public static func detect(_ bmp: Bitmap, edgeFraction: Double = 0.06, ignore: [UInt8]? = nil) -> LaserScan? {
         let w = bmp.width
-        let segs = segments(bmp)
+        let segs = segments(bmp, ignore: ignore)
         let edgeL = Int(edgeFraction * Double(w)), edgeR = w - edgeL
         func edgeY(_ s: Segment, left: Bool) -> (y: Double, x: Double)? {
             var ys: [Double] = [], xs: [Double] = []
@@ -191,7 +209,7 @@ public enum LaserLines {
         bases = bases.enumerated().filter { i, b in i == 0 || b.intercept - bases[i - 1].intercept > tol }.map { $0.1 }
         let n = bases.count
         guard n >= 1 else { return nil }
-        var px = [[Int]](repeating: [], count: n), py = [[Double]](repeating: [], count: n)
+        var assigned = [[Segment]](repeating: [], count: n)
         for s in segs {
             let probe = [s.xs.first!, s.xs[s.xs.count / 2], s.xs.last!].map(Double.init)
             let ym = s.ys.reduce(0, +) / Double(s.ys.count)
@@ -202,16 +220,55 @@ public enum LaserLines {
                 if d >= -8 && d < bestD { best = k; bestD = d }
             }
             guard best >= 0 else { continue }
-            px[best] += s.xs; py[best] += s.ys
+            assigned[best].append(s)
         }
-        var lines: [[Double]] = []
-        for k in 0..<n { lines.append(cleanLine(px[k], py[k], width: w)) }
-        return LaserScan(width: w, height: bmp.height, lines: lines, baselines: bases)
+        var lines: [[Double]] = [], measured: [[Bool]] = []
+        for k in 0..<n {
+            let chain = bestChain(assigned[k])
+            let (line, seen) = cleanLineMeasured(chain.flatMap { $0.xs }, chain.flatMap { $0.ys }, width: w)
+            lines.append(line); measured.append(seen)
+        }
+        var scan = LaserScan(width: w, height: bmp.height, lines: lines, baselines: bases)
+        scan.measured = measured
+        return scan
+    }
+
+    /// One laser line is a left-to-right chain of segments. Choose the chain that covers the most columns, where
+    /// every vertical jump between consecutive segments costs `jumpCost` columns per pixel: a real step (the book's
+    /// edge, the gutter) is paid back by the long page behind it, a detour onto a red outline in an illustration
+    /// (two jumps for a short piece) is not.
+    static func bestChain(_ segs: [Segment], jumpCost: Double = 1, overlap: Int = 5) -> [Segment] {
+        guard segs.count > 1 else { return segs }
+        let s = segs.sorted { $0.xs.first! < $1.xs.first! }
+        var score = [Double](repeating: 0, count: s.count), prev = [Int](repeating: -1, count: s.count)
+        for i in s.indices {
+            let width = Double(s[i].xs.count)
+            score[i] = width
+            for j in 0..<i where s[i].xs.first! > s[j].xs.last! - overlap {
+                // y at the facing ends (median of a few columns: segment ends are noisy)
+                let a = median(Array(s[j].ys.suffix(5))), b = median(Array(s[i].ys.prefix(5)))
+                let gap = Double(max(0, s[i].xs.first! - s[j].xs.last!))
+                // a gap may hide a slope: only the part of the jump steeper than 1:2 over the gap counts
+                let jump = max(0, abs(b - a) - gap * 0.5)
+                let v = score[j] + width - jumpCost * jump
+                if v > score[i] { score[i] = v; prev[i] = j }
+            }
+        }
+        var i = score.indices.max { score[$0] < score[$1] }!
+        var out: [Segment] = []
+        while i >= 0 { out.append(s[i]); i = prev[i] }
+        return out.reversed()
     }
 
     /// Median-filters the samples, drops points far from it, interpolates the rest over all columns
     /// (NaN outside the first/last sample).
     static func cleanLine(_ xs: [Int], _ ys: [Double], width w: Int, window: Int = 61, tolerance: Double = 6) -> [Double] {
+        cleanLineMeasured(xs, ys, width: w, window: window, tolerance: tolerance).0
+    }
+
+    /// `cleanLine` plus, per column, whether a sample survived (false: interpolated).
+    static func cleanLineMeasured(_ xs: [Int], _ ys: [Double], width w: Int, window: Int = 61,
+                                  tolerance: Double = 6) -> ([Double], [Bool]) {
         var grid = [Double](repeating: .nan, count: w)
         var buckets = [[Double]](repeating: [], count: w)
         for (x, y) in zip(xs, ys) where x >= 0 && x < w { buckets[x].append(y) }
@@ -219,7 +276,7 @@ public enum LaserLines {
         let filled = interpolateNaN(grid)
         let med = medianFilter(filled, window: window)
         for x in 0..<w where !grid[x].isNaN && abs(grid[x] - med[x]) >= tolerance { grid[x] = .nan }
-        return interpolateNaN(grid, extend: false)
+        return (interpolateNaN(grid, extend: false), grid.map { !$0.isNaN })
     }
 
     static func median(_ v: [Double]) -> Double {

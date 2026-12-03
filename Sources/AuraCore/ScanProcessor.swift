@@ -22,10 +22,15 @@ public enum ScanProcessor {
         public var warnings: [String] = []
     }
 
-    /// Red printing pixels along the laser lines (per 1920x1080 frame) from which a scan gets a warning.
+    /// Share of a laser line (on the page) that was not seen and had to be interpolated, from which a scan gets a
+    /// warning: long interpolated stretches miss the page's real shape.
+    public static let gapLimit = 0.3   // measured: T3/T4 9-12 %, magazine with a picture 24 % (still fine)
+    public static let gapWarning =
+        "Parts of a laser line could not be seen (red or dark printing, or hands on the page), so the flattening may be off there. Move the book up or down a little and scan again."
+
+    /// Red printing pixels along the laser lines (per 1920x1080 frame) that `aura laser --clean` flags. Red print is
+    /// now left out of the line search (`LaserLines.printMask`), so scans no longer warn on this count.
     public static let redPrintingLimit = 60   // measured: hands <= 28, red print >= 107, B/W pages <= 5
-    public static let redPrintingWarning =
-        "Red printing lies where the laser lines fall and may bend the flattening. Move the book up or down a little and scan again."
 
 
     /// `secondStill`: the same page with the fingers moved (two-shot finger removal); its pixels replace the
@@ -56,13 +61,8 @@ public enum ScanProcessor {
                 geometry: o.geometry) {
                 spread = flat.image; gutter = flat.gutterX
                 notes.append(String(format: "flattened (page up to %.0f mm high)", flat.maxHeightMM))
-                // the frame without the laser shows what is red on the page itself (skipped if the laser is still on)
-                if let cf = cleanFrame, let lf = laserFrame, case let cb = try Bitmap(cgImage: cf),
-                   LaserLines.redPixelCount(cb) * 3 < LaserLines.redPixelCount(try Bitmap(cgImage: lf)) {
-                    let red = LaserLines.redPrintingNearLines(clean: cb, scan: flat.scan)
-                    notes.append("red printing along the lines: \(red) px")
-                    if red >= redPrintingLimit { warnings.append(redPrintingWarning) }
-                }
+                notes.append(String(format: "longest unseen laser stretch %.0f%% of a line", flat.gapShare * 100))
+                if flat.gapShare >= gapLimit { warnings.append(gapWarning) }
                 if flat.scan.lines.count < 3 {
                     warnings.append("Only \(flat.scan.lines.count) of the 3 laser lines were found. Move the book a little and scan again.")
                 }
