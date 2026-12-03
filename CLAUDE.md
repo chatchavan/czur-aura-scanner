@@ -33,6 +33,8 @@ No CZUR software or network needed. Status: skeleton built 2026-12-03 (CLI probe
 - App: double-click `Ω build Aura Scanner.command` or `scripts/build-app.sh run [--camera C922]` -> `build/Aura Scanner.app`
   (CLI inside at `Contents/Helpers/aura`). `--camera <name>` uses another webcam instead of the Aura.
 - Layout check without camera permission: `"build/Aura Scanner.app/Contents/MacOS/AuraScanner" --snapshot <dir> [--sample <folder of images>]`.
+- Test pages: `uv run --with pymupdf --with segno python -I scripts/make-test-pages.py` -> `Sample/targets/` (PDF, `targets.json`
+  with every feature in mm; README says what to scan).
 - CLI (read-only unless stated): `aura devices`, `aura descriptors [--save f.bin | --file f.bin]`, `aura formats`,
   `aura probe` (writes `Sample/probe-<date>/`), `aura get --selector 0x0a [--unit --length --request cur|len|info|min|max|def]`,
   `aura watch` (polls XU selectors, prints changes), `aura grab --out x.png [--size WxH]`,

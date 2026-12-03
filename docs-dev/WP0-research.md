@@ -122,7 +122,8 @@ while `aura watch` runs in a second Terminal, and `aura grab --size <still size>
    status endpoint, XU 0x0b/0x18 readable).
 7. If 6 stalls: run CZUR Scanner once while capturing USB (`/var/log/com.czur.device.helper`, and if possible a
    USB packet capture) to see the order of commands around a scan.
-8. Scan the calibration sheet and a book spread on the mat; keep the raw files in `Sample/`.
+8. Scan the test pages (`Sample/targets/aura-test-pages.pdf`, see `Sample/targets/README.md` for what to scan) and a
+   real book spread on the mat; keep the raw files in `Sample/scans/`.
 
 ## 7. Decisions (user, 2026-12-03)
 - **Window app** (live preview, page strip, adjust panel, export) plus a CLI for testing.
