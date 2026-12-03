@@ -29,6 +29,14 @@ Measured on the Aura with the printed test pages (`Sample/targets/`); raw data i
    sampled from the full-resolution still.
 7. Gutter: deepest valley of the height profile between the two page tops; pages cropped to their paper.
 
+**Red printing warning** (`LaserLines.redPrintingNearLines`): red print can be taken for the laser. The frame
+without the laser (last frame of the burst, skipped if it still shows the laser) is searched for laser-like red
+(green/red < 0.55; skin is about 0.6-0.75) within 4 % of the frame height of each line. Red and skin pixels are
+grouped into blobs; a blob over 1 % of the frame with less than 20 % deep red is a hand and does not count. Measured
+(px per 1920x1080 frame): B/W test pages 0-5, hands (T6) 23-28, magazine with red text 161-325, T7 colour patches
+~750. From `ScanProcessor.redPrintingLimit` (60) the app shows an orange warning and plays a sound: "move the book
+up or down a little and scan again"; the pages are still kept. Fewer than 3 lines found also warns.
+
 `laserGain` and `cameraHeight` were fitted on T3/T4 in a book (grid search: text-line sharpness, crosshair spacing
 176 mm). On the flattened T3 page the top crosshairs measure about 176.7 mm (printed 176.0). Text lines on T3/T4
 and the T2 dot grid come out straight; red printing (a magazine illustration) can confuse the line detection.

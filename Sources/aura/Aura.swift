@@ -357,12 +357,14 @@ struct Process: ParsableCommand {
             }
         }
         print(r.notes.joined(separator: "; "), String(format: "(%.1f s)", Date().timeIntervalSince(t0)))
+        for w in r.warnings { print("WARNING: \(w)") }
     }
 }
 
 struct Laser: ParsableCommand {
     static let configuration = CommandConfiguration(abstract: "Find the laser lines in a preview frame and print them.")
     @Argument(help: "Frame image.") var frame: String
+    @Option(help: "Frame of the same scene without the laser: count red printing along the lines.") var clean: String?
     func run() throws {
         let bmp = try Bitmap.load(URL(fileURLWithPath: frame))
         let segs = LaserLines.segments(bmp)
@@ -375,6 +377,10 @@ struct Laser: ParsableCommand {
             let d = scan.displacement(i)
             print(String(format: "line %d: baseline y = %.4f x + %.1f, max displacement %.1f px at x %d", i,
                          scan.baselines[i].slope, scan.baselines[i].intercept, d.max() ?? 0, d.firstIndex(of: d.max() ?? 0) ?? -1))
+        }
+        if let c = clean {
+            let n = LaserLines.redPrintingNearLines(clean: try Bitmap.load(URL(fileURLWithPath: c)), scan: scan)
+            print("red printing along the lines: \(n) px (warning from \(ScanProcessor.redPrintingLimit))")
         }
     }
 }

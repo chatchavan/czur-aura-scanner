@@ -46,6 +46,60 @@ public enum LaserLines {
         return n
     }
 
+    /// Red printing on the page where the laser lines run, seen in a frame without the laser (`clean`, same scene).
+    /// Such print can be taken for the laser and bend the flattening. Returns the number of laser-like red pixels
+    /// (green/red below 0.55) within `band` (fraction of the frame height) of each line, scaled to a 1920x1080 frame.
+    /// Hands do not count: red and skin-coloured pixels are grouped into blobs, and large blobs that are mostly skin
+    /// (green/red about 0.6-0.75) are ignored (measured: hands 13 % of the frame, red-print blobs under 0.3 %).
+    public static func redPrintingNearLines(clean: Bitmap, scan: LaserScan, band: Double = 0.04,
+                                            threshold: Float = 70) -> Int {
+        let w = clean.width, h = clean.height
+        // 2 = laser-like red, 1 = skin or other warm colour
+        var cls = [UInt8](repeating: 0, count: w * h)
+        clean.pixels.withUnsafeBufferPointer { p in
+            for k in 0..<(w * h) {
+                let r = Int(p[k * 4]), g = Int(p[k * 4 + 1]), b = Int(p[k * 4 + 2])
+                if g * 100 < r * 55 && redness(r, g, b) > threshold { cls[k] = 2 }
+                else if PageProcessing.isFinger(r, g, b) { cls[k] = 1 }
+            }
+        }
+        var mask = cls.map { $0 > 0 ? UInt8(1) : 0 }
+        mask = Morphology.close(mask, w, h, radius: 2)
+        // keep the laser-red pixels of blobs that are mostly laser-red (print), drop those of skin blobs (hands)
+        var isPrint = [UInt8](repeating: 0, count: w * h)
+        var seen = [UInt8](repeating: 0, count: w * h)
+        var stack: [Int] = []
+        for s in 0..<(w * h) where mask[s] == 1 && seen[s] == 0 {
+            var pts: [Int] = [], red = 0
+            seen[s] = 1; stack.append(s)
+            while let p = stack.popLast() {
+                pts.append(p)
+                if cls[p] == 2 { red += 1 }
+                let x = p % w
+                for q in [x > 0 ? p - 1 : -1, x < w - 1 ? p + 1 : -1, p - w, p + w] where q >= 0 && q < w * h {
+                    if mask[q] == 1 && seen[q] == 0 { seen[q] = 1; stack.append(q) }
+                }
+            }
+            // a hand is one large blob (over 1 % of the frame) with little deep red; print comes in small blobs
+            let hand = pts.count > (w * h) / 100 && red * 5 < pts.count
+            if !hand { for p in pts where cls[p] == 2 { isPrint[p] = 1 } }
+        }
+        let sx = Double(w) / Double(scan.width), sy = Double(h) / Double(scan.height)
+        let b = max(2, Int(band * Double(h)))
+        var n = 0
+        for x in 0..<w {
+            let xs = min(scan.width - 1, Int(Double(x) / sx))
+            for i in scan.lines.indices {
+                let yl = scan.lines[i][xs]
+                let yc = Int(((yl.isNaN ? scan.baseline(i, Double(xs)) : yl) * sy).rounded())
+                for yy in max(0, yc - b)...min(h - 1, max(0, yc + b)) where isPrint[yy * w + x] == 1 {
+                    isPrint[yy * w + x] = 0; n += 1
+                }
+            }
+        }
+        return Int((Double(n) * 1920 * 1080 / Double(w * h)).rounded())
+    }
+
     public struct Segment: Sendable { public var xs: [Int]; public var ys: [Double] }
 
     /// Connected red segments with one sub-pixel y per column.

@@ -18,7 +18,15 @@ public enum ScanProcessor {
         public var pages: [Bitmap]
         /// What was done, for the status line and the log.
         public var notes: [String]
+        /// Problems the user should act on (shown prominently; the pages are still produced).
+        public var warnings: [String] = []
     }
+
+    /// Red printing pixels along the laser lines (per 1920x1080 frame) from which a scan gets a warning.
+    public static let redPrintingLimit = 60   // measured: hands <= 28, red print >= 107, B/W pages <= 5
+    public static let redPrintingWarning =
+        "Red printing lies where the laser lines fall and may bend the flattening. Move the book up or down a little and scan again."
+
 
     /// `secondStill`: the same page with the fingers moved (two-shot finger removal); its pixels replace the
     /// fingers of `still` before anything else.
@@ -27,6 +35,7 @@ public enum ScanProcessor {
         var bmp = try Bitmap(cgImage: still)
         var still = still
         var notes: [String] = []
+        var warnings: [String] = []
         if let s2 = secondStill {
             if let m = FingerMerge.merge(primary: bmp, secondary: try Bitmap(cgImage: s2)) {
                 bmp = m.image
@@ -47,6 +56,16 @@ public enum ScanProcessor {
                 geometry: o.geometry) {
                 spread = flat.image; gutter = flat.gutterX
                 notes.append(String(format: "flattened (page up to %.0f mm high)", flat.maxHeightMM))
+                // the frame without the laser shows what is red on the page itself (skipped if the laser is still on)
+                if let cf = cleanFrame, let lf = laserFrame, case let cb = try Bitmap(cgImage: cf),
+                   LaserLines.redPixelCount(cb) * 3 < LaserLines.redPixelCount(try Bitmap(cgImage: lf)) {
+                    let red = LaserLines.redPrintingNearLines(clean: cb, scan: flat.scan)
+                    notes.append("red printing along the lines: \(red) px")
+                    if red >= redPrintingLimit { warnings.append(redPrintingWarning) }
+                }
+                if flat.scan.lines.count < 3 {
+                    warnings.append("Only \(flat.scan.lines.count) of the 3 laser lines were found. Move the book a little and scan again.")
+                }
             } else {
                 spread = bmp
                 notes.append(laserFrame == nil ? "no laser frame: not flattened" : "laser lines not found: not flattened")
@@ -79,6 +98,6 @@ public enum ScanProcessor {
                 }
             }
         }
-        return Output(pages: pages, notes: notes)
+        return Output(pages: pages, notes: notes, warnings: warnings)
     }
 }

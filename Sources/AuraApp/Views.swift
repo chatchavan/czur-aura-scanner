@@ -110,6 +110,11 @@ struct Sidebar: View {
                         .buttonStyle(.borderedProminent)
                         .keyboardShortcut(.space, modifiers: [])
                         .disabled(model.session == nil || model.busy)
+                        if let w = model.warning {
+                            Label(w, systemImage: "exclamationmark.triangle.fill")
+                                .font(.callout).foregroundStyle(.orange)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                         Toggle("Remove fingers", isOn: $model.removeFingers)
                         Toggle("Two shots per page (move fingers)", isOn: $model.twoShots)
                             .help("Scan each page twice with your fingers in different places; the second shot fills in what the fingers cover.")

@@ -33,6 +33,8 @@ public enum BookFlattener {
         public var gutterX: Int?
         /// Highest point of the page above the mat (mm).
         public var maxHeightMM: Double
+        /// The laser lines the height came from (laser frame coordinates).
+        public var scan: LaserScan
     }
 
     /// Bright page area of a frame (Otsu threshold, largest connected component, filled per column).
@@ -224,7 +226,7 @@ public enum BookFlattener {
             let yMid = Int(cy)
             gutter = Int((U[yMid * w + gx] - uMin) * sc)
         }
-        return Result(image: Bitmap(width: ow, height: oh, pixels: out), gutterX: gutter, maxHeightMM: maxZ)
+        return Result(image: Bitmap(width: ow, height: oh, pixels: out), gutterX: gutter, maxHeightMM: maxZ, scan: scan)
     }
 
     /// Lowest point between the two highest humps of a height profile (the gutter of an open book).

@@ -59,6 +59,8 @@ final class AppModel {
     private var pedalWasDown = false
     var pedalPresses = 0
     var removeFingers = true
+    /// Problem with the last scan the user should act on (e.g. rescan), nil when fine.
+    var warning: String?
     /// Two shots per page with the fingers moved in between: the second fills in what fingers cover in the first.
     var twoShots = false { didSet { if !twoShots { firstShot = nil } } }
     /// First shot of a two-shot page, waiting for the second.
@@ -162,6 +164,7 @@ final class AppModel {
         if second == nil { captureCount += 1 }
         let n = second?.n ?? captureCount
         let mode = self.mode
+        warning = nil
         status = "Capturing…"
         do {
             var laserFrame: CGImage?, cleanFrame: CGImage?
@@ -220,6 +223,11 @@ final class AppModel {
             }
             if let last = pages.last { select(last.id) }
             status = "Scan \(n): \(out.notes.joined(separator: ", "))."
+            if !out.warnings.isEmpty {
+                warning = "Scan \(n): " + out.warnings.joined(separator: " ")
+                NSSound(named: "Funk")?.play()
+                ScanLog.shared.write("process", "scan \(n) warning: \(out.warnings.joined(separator: " "))")
+            }
             ScanLog.shared.write("process", "scan \(n): \(out.notes.joined(separator: "; ")); \(added) pages")
         } catch {
             status = "Capture failed: \(error)"

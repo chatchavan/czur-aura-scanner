@@ -152,3 +152,31 @@ struct FingerMergeTests {
         #expect(r.image.luma(at: (480 * 900 + 200) * 4) == a.luma(at: (480 * 900 + 200) * 4))
     }
 }
+
+struct RedPrintingTests {
+    /// The synthetic page without the laser, with optional red print on the middle line and a hand-sized skin blob.
+    static func clean(redPrint: Bool, hand: Bool) -> Bitmap {
+        let w = 800, h = 600
+        var px = [UInt8](repeating: 20, count: w * h * 4)
+        for y in 60..<540 { for x in 150..<650 { let i = (y * w + x) * 4; px[i] = 235; px[i + 1] = 235; px[i + 2] = 235 } }
+        if redPrint {   // red words just above the middle line
+            for y in 265..<275 { for x in 300..<500 where (x / 12) % 2 == 0 { let i = (y * w + x) * 4; px[i] = 200; px[i + 1] = 30; px[i + 2] = 40 } }
+        }
+        if hand {       // shadowed skin with some deep-red pixels, across the bottom line
+            for y in 380..<520 { for x in 0..<240 {
+                let i = (y * w + x) * 4
+                let deep = (x + y) % 9 == 0
+                px[i] = deep ? 170 : 200; px[i + 1] = deep ? 80 : 140; px[i + 2] = deep ? 70 : 110
+            } }
+        }
+        return Bitmap(width: w, height: h, pixels: px)
+    }
+
+    @Test func warnsOnRedPrintButNotOnHands() throws {
+        let scan = try #require(LaserLines.detect(LaserLineTests.synthetic()))
+        let limit = ScanProcessor.redPrintingLimit
+        #expect(LaserLines.redPrintingNearLines(clean: Self.clean(redPrint: false, hand: false), scan: scan) == 0)
+        #expect(LaserLines.redPrintingNearLines(clean: Self.clean(redPrint: true, hand: false), scan: scan) >= limit)
+        #expect(LaserLines.redPrintingNearLines(clean: Self.clean(redPrint: false, hand: true), scan: scan) < limit)
+    }
+}
