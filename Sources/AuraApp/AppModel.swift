@@ -17,6 +17,8 @@ struct CaptureOptions: Equatable, Codable {
     var flatten = true
     var split = true
     var straightenText = true
+    /// Lines the user marked as straight on the original photo (book mode), points as fractions of the photo 0-1.
+    var cues: [[CGPoint]] = []
     var removeFingers = true
     var useSecondShot = true
     var straighten = true
@@ -71,6 +73,11 @@ final class AppModel {
     var showOriginal = false { didSet { refreshSelectedPreview() } }
     /// The big preview currently shows the original photo.
     private(set) var previewIsOriginal = false
+    /// Marking straight lines on the selected capture's original photo.
+    private(set) var markingCues = false
+    /// Points of the line being marked (fractions of the photo).
+    var pendingCue: [CGPoint] = []
+    private var markingCapture: Capture.ID?
     var status = "Looking for the scanner…"
     var busy = false
     var ocr = true
@@ -274,6 +281,7 @@ final class AppModel {
                 var opts = ScanProcessor.Options()
                 opts.removeFingers = o.removeFingers; opts.deskew = o.straighten
                 opts.flatten = o.flatten; opts.split = o.split; opts.straightenText = o.straightenText
+                opts.cues = o.cues.map { $0.map { SIMD2(Double($0.x), Double($0.y)) } }
                 opts.dpi = AuraModel.dpi(forImageWidth: still.width)
                 let r = try ScanProcessor.process(still: still, secondStill: second, laserFrame: try cap.laser.map(PageEditor.loadImage),
                                                   cleanFrame: try cap.clean.map(PageEditor.loadImage), mode: o.mode, options: opts)
@@ -326,6 +334,47 @@ final class AppModel {
         Task { await process(c.id) }
     }
 
+    // MARK: Straight-line cues
+
+    func startMarking() {
+        guard let c = selectedCapture else { return }
+        markingCapture = c.id
+        pendingCue = []
+        markingCues = true
+        showOriginal = true
+        status = "Click along a line that should be straight (several points), then Finish Line."
+    }
+
+    func stopMarking() {
+        markingCues = false
+        pendingCue = []
+        markingCapture = nil
+        showOriginal = false
+    }
+
+    func addCuePoint(_ p: CGPoint) {
+        guard markingCues else { return }
+        pendingCue.append(CGPoint(x: min(1, max(0, p.x)), y: min(1, max(0, p.y))))
+    }
+
+    /// Adds the line being marked to the capture and processes it again.
+    func finishCue() {
+        guard pendingCue.count >= 2 else { return }
+        let cue = pendingCue
+        pendingCue = []
+        updateCaptureOptions { $0.cues.append(cue) }
+    }
+
+    func removeLastCue() {
+        if !pendingCue.isEmpty { pendingCue.removeLast(); return }
+        updateCaptureOptions { if !$0.cues.isEmpty { $0.cues.removeLast() } }
+    }
+
+    func clearCues() {
+        pendingCue = []
+        updateCaptureOptions { $0.cues.removeAll() }
+    }
+
     /// captures.json in the run folder: the raw files of each capture and its options.
     private func saveManifest() {
         let enc = JSONEncoder()
@@ -338,6 +387,7 @@ final class AppModel {
 
     func select(_ id: ScannedPage.ID?) {
         selection = id
+        if markingCues && selectedCapture?.id != markingCapture { stopMarking() }
         refreshSelectedPreview()
     }
 

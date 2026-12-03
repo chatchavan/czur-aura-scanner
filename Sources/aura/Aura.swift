@@ -336,12 +336,24 @@ struct Process: ParsableCommand {
     @Flag(help: "Book mode: do not split the spread.") var noSplit = false
     @Flag(help: "Do not straighten the page.") var noDeskew = false
     @Flag(help: "Book mode: do not straighten along the text lines.") var noTextLines = false
+    @Option(parsing: .singleValue, help: "Book mode: a line that should be straight, as still pixels \"x,y x,y ...\" (repeatable).")
+    var cue: [String] = []
 
     func run() throws {
         guard let m = ScanProcessor.Mode(rawValue: mode) else { throw ValidationError("--mode book, flat or raw") }
         let load = { (p: String) throws -> CGImage in try PageEditor.loadImage(URL(fileURLWithPath: p)) }
         var o = ScanProcessor.Options()
         o.removeFingers = !keepFingers
+        o.cues = []
+        let stillImage = try load(still)
+        for c in cue {
+            let pts = c.split(separator: " ").compactMap { pair -> SIMD2<Double>? in
+                let v = pair.split(separator: ",").compactMap { Double($0) }
+                return v.count == 2 ? SIMD2(v[0] / Double(stillImage.width), v[1] / Double(stillImage.height)) : nil
+            }
+            guard pts.count >= 2 else { throw ValidationError("--cue needs at least two x,y points") }
+            o.cues.append(pts)
+        }
         o.flatten = !noFlatten; o.split = !noSplit; o.deskew = !noDeskew; o.straightenText = !noTextLines
         if let v = laserGain { o.geometry.laserGain = v }
         if let v = cameraHeight { o.geometry.cameraHeight = v }
@@ -359,7 +371,9 @@ struct Process: ParsableCommand {
         }
         if spread, m == .book, let lf = laser {
             let flat = BookFlattener.flatten(still: try Bitmap(cgImage: try load(still)), laserFrame: try Bitmap(cgImage: try load(lf)),
-                                             cleanFrame: try clean.map { try Bitmap(cgImage: try load($0)) })
+                                             cleanFrame: try clean.map { try Bitmap(cgImage: try load($0)) }, geometry: o.geometry,
+                                             straightenText: o.straightenText,
+                                             cues: o.cues.map { $0.map { SIMD2($0.x * Double(stillImage.width), $0.y * Double(stillImage.height)) } })
             if let f = flat, let img = f.image.cgImage() {
                 try PageEditor.write(img, to: dir.appendingPathComponent("\(base)-spread.jpg"))
                 print("Spread gutter x \(f.gutterX.map(String.init) ?? "none")")

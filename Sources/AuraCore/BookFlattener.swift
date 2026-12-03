@@ -1,4 +1,5 @@
 import Foundation
+import simd
 
 /// Geometry of the Aura, fitted on 2026-12-03 from T3/T4 in a book (docs-dev/flattening.md).
 public struct AuraGeometry: Sendable, Equatable {
@@ -43,6 +44,8 @@ public enum BookFlattener {
         /// Text lines used to straighten the pages (0: not straightened), and the largest shift in pixels.
         public var textLines = 0
         public var textShift = 0.0
+        /// User cues (lines that should be straight) used.
+        public var cues = 0
     }
 
     /// The still resampled to the laser frame's pixel grid (box average): the scene without the laser.
@@ -124,7 +127,8 @@ public enum BookFlattener {
     /// `reference`: the photo taken with the laser frame, if `still` was changed since (two-shot finger removal
     /// replaces the hands, but the laser frame still shows them, so they must still be left out of the line search).
     public static func flatten(still: Bitmap, laserFrame: Bitmap, cleanFrame: Bitmap? = nil, reference refStill: Bitmap? = nil,
-                               geometry g: AuraGeometry = AuraGeometry(), straightenText: Bool = true) -> Result? {
+                               geometry g: AuraGeometry = AuraGeometry(), straightenText: Bool = true,
+                               cues: [[SIMD2<Double>]] = []) -> Result? {
         // The model assumes a vertical spine (height filled in per column, pages unrolled along rows). A book lying
         // turned (7° on 2026-12-03) made the text wobble at the laser lines: turn all pictures upright first.
         if let scan = LaserLines.detect(laserFrame), let tilt = spineTilt(scan), abs(tilt) > 1 {
@@ -137,14 +141,22 @@ public enum BookFlattener {
             }
             if best.deg != 0 {
                 let turn = { (b: Bitmap) in b.rotated(counterClockwiseDegrees: best.deg, fill: fill) }
+                // the cue points turn with the still (inverse of the sampling in `rotated`)
+                let t = best.deg * .pi / 180, c = cos(t), sn = sin(t)
+                let cx = Double(still.width) / 2, cy = Double(still.height) / 2
+                let turnedCues = cues.map { $0.map { p -> SIMD2<Double> in
+                    let sx = p.x + 0.5 - cx, sy = p.y + 0.5 - cy
+                    return SIMD2(sx * c + sy * sn + cx - 0.5, -sx * sn + sy * c + cy - 0.5)
+                } }
                 guard var r = flattenUpright(still: turn(still), laserFrame: turn(laserFrame), cleanFrame: cleanFrame.map(turn),
-                                             reference: refStill.map(turn), geometry: g, straightenText: straightenText) else { return nil }
+                                             reference: refStill.map(turn), geometry: g, straightenText: straightenText,
+                                             cues: turnedCues) else { return nil }
                 r.spineDegrees = best.deg
                 return r
             }
         }
         return flattenUpright(still: still, laserFrame: laserFrame, cleanFrame: cleanFrame, reference: refStill, geometry: g,
-                              straightenText: straightenText)
+                              straightenText: straightenText, cues: cues)
     }
 
     /// Angle of the spine from vertical (degrees, x growing downwards is positive): a line through the gutter point
@@ -164,7 +176,7 @@ public enum BookFlattener {
     }
 
     static func flattenUpright(still: Bitmap, laserFrame: Bitmap, cleanFrame: Bitmap?, reference refStill: Bitmap?,
-                               geometry g: AuraGeometry, straightenText: Bool) -> Result? {
+                               geometry g: AuraGeometry, straightenText: Bool, cues: [[SIMD2<Double>]]) -> Result? {
         let map = FrameMapping(preview: (laserFrame.width, laserFrame.height), still: (still.width, still.height))
         // red printing (seen in the still, which has no laser) is left out of the line search
         let ref = reference(still: refStill ?? still, width: laserFrame.width, height: laserFrame.height, mapping: map)
@@ -175,14 +187,27 @@ public enum BookFlattener {
         guard let scan, !scan.lines.isEmpty else { return nil }
         let mask = pageMask(cleanFrame ?? ref)
         guard var r = flatten(still: still, scan: scan, pageMask: mask, mapping: map, geometry: g,
-                              straightenText: straightenText) else { return nil }
+                              straightenText: straightenText, cues: cues) else { return nil }
         r.gapShare = gapShare(scan: scan, pageMask: mask)
         return r
     }
 
     public static func flatten(still: Bitmap, scan: LaserScan, pageMask mask: [UInt8], mapping m: FrameMapping,
-                               geometry g: AuraGeometry, straightenText: Bool = false) -> Result? {
-        let w = scan.width, h = scan.height
+                               geometry g: AuraGeometry, straightenText: Bool = false,
+                               cues: [[SIMD2<Double>]] = []) -> Result? {
+        let w = scan.width
+        // cues in preview pixels, a point every 4 px along each polyline
+        let previewCues: [[SIMD2<Double>]] = cues.map { c in
+            let p = c.map { SIMD2(($0.x - m.dx) / m.scale, ($0.y - m.dy) / m.scale) }
+            guard p.count >= 2 else { return p }
+            var out: [SIMD2<Double>] = []
+            for (a, b) in zip(p, p.dropFirst()) {
+                let n = max(1, Int((simd_length(b - a) / 4).rounded(.up)))
+                for k in 0..<n { out.append(a + (b - a) * Double(k) / Double(n)) }
+            }
+            out.append(p[p.count - 1])
+            return out
+        }, h = scan.height
         let s0 = g.stillPxPerMM / m.scale              // px per mm in the preview frame
         let cx = (Double(still.width) / 2 - m.dx) / m.scale
         let cy = (Double(still.height) / 2 - m.dy) / m.scale
@@ -234,7 +259,7 @@ public enum BookFlattener {
         }
         let sc = Float(m.scale)
         var images: [(px: [UInt8], w: Int)] = []
-        var textLines = 0, textShift = 0.0
+        var textLines = 0, textShift = 0.0, cueCount = 0
         for (cols, anchor) in parts {
             let x0 = cols.lowerBound, cw = cols.count
             // u: arc length of (q_x, z) along each row, from the anchor column
@@ -310,11 +335,45 @@ public enum BookFlattener {
                 }
                 return out
             }
+            // where a preview point lands on this page (output pixels): nearest map node, then one Newton step
+            func locate(_ p: SIMD2<Double>) -> SIMD2<Double>? {
+                let px = Float(p.x), py = Float(p.y)
+                func d2(_ i: Int, _ j: Int) -> Float {
+                    let a = i * nu + j
+                    guard mapX[a] >= 0 else { return .infinity }
+                    let dx = mapX[a] - px, dy = mapY[a] - py
+                    return dx * dx + dy * dy
+                }
+                var best: (d: Float, i: Int, j: Int) = (.infinity, 0, 0)
+                for i in stride(from: 0, to: nv, by: 4) { for j in stride(from: 0, to: nu, by: 4) {
+                    let d = d2(i, j); if d < best.d { best = (d, i, j) }
+                } }
+                let (ci, cj) = (best.i, best.j)
+                for i in max(0, ci - 6)...min(nv - 1, ci + 6) { for j in max(0, cj - 6)...min(nu - 1, cj + 6) {
+                    let d = d2(i, j); if d < best.d { best = (d, i, j) }
+                } }
+                guard best.d < 4 else { return nil }
+                let i = min(nv - 2, best.i), j = min(nu - 2, best.j), a = i * nu + j
+                var u = Float(best.j), v = Float(best.i)
+                if mapX[a] >= 0, mapX[a + 1] >= 0, mapX[a + nu] >= 0 {
+                    let xu = mapX[a + 1] - mapX[a], yu = mapY[a + 1] - mapY[a]
+                    let xv = mapX[a + nu] - mapX[a], yv = mapY[a + nu] - mapY[a]
+                    let det = xu * yv - xv * yu
+                    if abs(det) > 1e-6 {
+                        let ex = px - mapX[a], ey = py - mapY[a]
+                        u = Float(j) + (ex * yv - xv * ey) / det; v = Float(i) + (xu * ey - ex * yu) / det
+                    }
+                }
+                return SIMD2(Double(u * sc), Double(v * sc))
+            }
+            let pageCues = previewCues.map { $0.compactMap(locate) }.filter { $0.count >= 2 }
             var out = render(nil)
-            if straightenText,
-               let corr = TextLines.fit(TextLines.detect(Bitmap(width: ow, height: oh, pixels: out)), width: ow, height: oh) {
-                out = render(corr)
-                textLines += corr.lineCount; textShift = max(textShift, corr.maxShift)
+            if straightenText || !pageCues.isEmpty {
+                let found = straightenText ? TextLines.detect(Bitmap(width: ow, height: oh, pixels: out)) : []
+                if let corr = TextLines.fit(found, cues: pageCues, width: ow, height: oh) {
+                    out = render(corr)
+                    textLines += corr.lineCount; textShift = max(textShift, corr.maxShift); cueCount += corr.cueCount
+                }
             }
             images.append((out, ow))
         }
@@ -332,7 +391,7 @@ public enum BookFlattener {
         }
         let gutter: Int? = images.count == 2 ? images[0].w : nil
         return Result(image: Bitmap(width: total, height: oh, pixels: spread), gutterX: gutter, maxHeightMM: maxZ, scan: scan,
-                      textLines: textLines, textShift: textShift)
+                      textLines: textLines, textShift: textShift, cues: cueCount)
     }
 
     /// Height along one column from the heights at the laser lines (`ys` ascending). Cubic Hermite between the lines

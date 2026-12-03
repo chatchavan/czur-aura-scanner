@@ -269,3 +269,24 @@ struct TextLineTests {
         }
     }
 }
+
+struct CueTests {
+    /// Without text, a marked horizontal curve becomes level and a marked vertical curve upright.
+    @Test func cuesStraightenRowsAndColumns() throws {
+        let W = 1000, H = 1400
+        let row = stride(from: 100.0, through: 900, by: 50).map { SIMD2($0, 600 + 0.03 * ($0 - 500) + 4e-5 * ($0 - 500) * ($0 - 500)) }
+        let col = stride(from: 200.0, through: 1200, by: 50).map { SIMD2(300 + 0.02 * ($0 - 700), $0) }
+        let corr = try #require(TextLines.fit([], cues: [row, col], width: W, height: H))
+        #expect(corr.cueCount == 2 && corr.lineCount == 0)
+        let meanY = row.map(\.y).reduce(0, +) / Double(row.count)
+        for p in row where p.x > 150 && p.x < 850 {
+            let (_, sy) = corr.apply(Float(p.x), Float(meanY))
+            #expect(abs(Double(sy) - p.y) < 1.5, "row x \(p.x): \(sy) vs \(p.y)")
+        }
+        let meanX = col.map(\.x).reduce(0, +) / Double(col.count)
+        for p in col where p.y > 250 && p.y < 1150 {
+            let (sx, _) = corr.apply(Float(meanX), Float(p.y))
+            #expect(abs(Double(sx) - p.x) < 1.5, "col y \(p.y): \(sx) vs \(p.x)")
+        }
+    }
+}

@@ -96,6 +96,19 @@ held by hand (fingers removed), T6 two shots: clean. PDF export with OCR: text l
 - A T1 held up by hand came out 231 x 327 mm (A4 is 210 x 297): a sheet lifted off the mat is closer to the camera;
   flat mode does not correct the scale for that.
 
+## Marked straight lines (cues, 2026-12-03)
+For pages without text (grids, tables, pictures): in the Scan N panel, "Mark Straight Lines…" shows the original
+photo; clicks along a rule, edge or row of dots make a polyline, Finish Line (Return) adds it, Undo (Cmd-Z) removes
+the last point or line. Cues are stored per capture as fractions of the first photo (`CaptureOptions.cues`), so they
+survive reprocessing; CLI `aura process --cue "x,y x,y ..."` (still pixels, repeatable).
+In the flattener each cue is densified (4 preview px), turned with the book when it is turned upright, and located
+on each unrolled page by searching the inverse map (nearest node, one Newton step). Mostly horizontal cues join the
+text lines (a cue replaces a text line on the same row); mostly vertical cues and the text margin form the column
+field (`du` on the same 8 px grid as `dv`). Text lines still need 6; cues work alone.
+Measured on T2 in a book (three rows of dots marked, every 4th dot clicked): the marked rows' bend 8.4 -> 2.9 px and
+5.1 -> 2.0 px, tilt within 0.1° (about the precision of a click). Rows between the cues improve less (tilt spread
+1.05 -> 0.85°): mark more lines where it matters.
+
 ## Post-hoc processing (app, 2026-12-03)
 Each scan is a capture that keeps its raw files (`capture-NNN.png`, `capture-NNN-b.png` for a second shot,
 `laser-NNN.jpg`, `clean-NNN.jpg`) and its own options, listed in `captures.json` in the run folder. Selecting a page
@@ -106,8 +119,6 @@ edits are kept when the page count stays the same). CLI: `aura process --mode ra
 `--no-deskew`.
 
 ## Open
-- Manual cues: let the user draw lines that should be straight (pages without text: grids, tables, pictures) and
-  feed them into the same fit as the text lines.
 - Local scale errors near the page's outer edge (see step 9); per-line laser gain from T2 on a book.
 - Verify the 4:3 preview mapping and the laser frame pick in the app (first scan with the new build).
 - The CZUR still protocol (0x17 still size, 0x0b/0x0d) is still unused: stills come from the largest AVFoundation format.

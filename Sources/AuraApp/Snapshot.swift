@@ -30,6 +30,20 @@ enum Snapshot {
             model.updateAdjustments { $0.straightenDegrees = 2; $0.contrast = 1.2 }
         }
         render(ContentView(model: model), to: dir.appendingPathComponent("2-pages.png"))
+
+        // a capture folder (capture-001.png, laser-001.jpg): the processing panel while marking straight lines
+        let still = sample.appendingPathComponent("capture-001.png"), laser = sample.appendingPathComponent("laser-001.jpg")
+        if FileManager.default.fileExists(atPath: still.path), FileManager.default.fileExists(atPath: laser.path), !model.pages.isEmpty {
+            var cap = Capture(number: 1, still: still, laser: laser, options: CaptureOptions(mode: .book))
+            cap.options.cues = [[CGPoint(x: 0.1, y: 0.25), CGPoint(x: 0.25, y: 0.24), CGPoint(x: 0.42, y: 0.235)]]
+            cap.notes = ["flattened (page up to 38 mm high)", "straightened along 1 marked lines (up to 8 px)"]
+            model.captures = [cap]
+            model.pages[0].captureID = cap.id
+            model.select(model.pages[0].id)
+            model.startMarking()
+            model.pendingCue = [CGPoint(x: 0.1, y: 0.5), CGPoint(x: 0.25, y: 0.5), CGPoint(x: 0.4, y: 0.505)]
+            render(ContentView(model: model), to: dir.appendingPathComponent("3-marking.png"))
+        }
     }
 
     static func render<V: View>(_ view: V, to url: URL) {

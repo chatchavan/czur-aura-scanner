@@ -17,6 +17,8 @@ public enum ScanProcessor {
         public var split = true
         /// Book mode: straighten the flattened pages along their printed text lines.
         public var straightenText = true
+        /// Book mode: polylines that should be straight on the page, in the still (first shot) as fractions 0-1.
+        public var cues: [[SIMD2<Double>]] = []
         public var dpi = 226
         public var geometry = AuraGeometry()
         public init() {}
@@ -78,12 +80,20 @@ public enum ScanProcessor {
             var flatSheet = false
             if o.flatten, let lf = laserFrame, let flat = BookFlattener.flatten(
                 still: bmp, laserFrame: try Bitmap(cgImage: lf), cleanFrame: try cleanFrame.map(Bitmap.init(cgImage:)),
-                reference: secondStill == nil ? nil : firstShot, geometry: o.geometry, straightenText: o.straightenText) {
+                reference: secondStill == nil ? nil : firstShot, geometry: o.geometry, straightenText: o.straightenText,
+                cues: o.cues.map { $0.map { SIMD2($0.x * Double(bmp.width), $0.y * Double(bmp.height)) } }) {
                 spread = flat.image; gutter = flat.gutterX
                 // a single sheet lying flat (T1 in book mode, 2026-12-03: 3 mm, no gutter) is not split
                 flatSheet = flat.gutterX == nil && flat.maxHeightMM < flatSheetMM
                 notes.append(String(format: "flattened (page up to %.0f mm high)", flat.maxHeightMM))
-                if flat.textLines > 0 { notes.append(String(format: "straightened along %d text lines (up to %.0f px)", flat.textLines, flat.textShift)) }
+                if flat.textLines > 0 || flat.cues > 0 {
+                    let what = [flat.textLines > 0 ? "\(flat.textLines) text lines" : nil, flat.cues > 0 ? "\(flat.cues) marked lines" : nil]
+                        .compactMap { $0 }.joined(separator: " and ")
+                    notes.append(String(format: "straightened along %@ (up to %.0f px)", what, flat.textShift))
+                }
+                if !o.cues.isEmpty && flat.cues < o.cues.count {
+                    notes.append("\(o.cues.count - flat.cues) marked line\(o.cues.count - flat.cues == 1 ? "" : "s") not on a page")
+                }
                 if flat.spineDegrees != 0 { notes.append(String(format: "book turned %.1f° upright", flat.spineDegrees)) }
                 notes.append(String(format: "longest unseen laser stretch %.0f%% of a line", flat.gapShare * 100))
                 if flat.gapShare >= gapLimit { warnings.append(gapWarning) }

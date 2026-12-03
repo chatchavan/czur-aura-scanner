@@ -112,155 +112,203 @@ public enum TextLines {
         return lines
     }
 
-    /// Where to read the uncorrected page for each corrected pixel: `x + du(y)`, `y + dv(x, y)`; dv on a coarse grid.
+    /// Where to read the uncorrected page for each corrected pixel: `x + du(x, y)`, `y + dv(x, y)`, both on a coarse
+    /// grid.
     public struct Correction: Sendable {
-        let grid: [Float]
+        let dv: [Float], du: [Float]
         let gw: Int, gh: Int, step: Int
-        /// Per row: column offset (margin lean).
-        let du: [Float]
+        /// Text lines used.
         public let lineCount: Int
+        /// User cues used.
+        public let cueCount: Int
         /// Largest offset in pixels.
         public let maxShift: Double
 
         public func apply(_ x: Float, _ y: Float) -> (Float, Float) {
             let fx = min(Float(gw - 1) - 0.001, max(0, x / Float(step)))
             let fy = min(Float(gh - 1) - 0.001, max(0, y / Float(step)))
-            let i = Int(fy) * gw + Int(fx)
-            let v = BookFlattener.bilerp(grid, i, gw, fx - Float(Int(fx)), fy - Float(Int(fy)))
-            let yi = min(du.count - 1, max(0, Int(y)))
-            return (x + du[yi], y + v)
+            let i = Int(fy) * gw + Int(fx), tu = fx - Float(Int(fx)), tv = fy - Float(Int(fy))
+            return (x + BookFlattener.bilerp(du, i, gw, tu, tv), y + BookFlattener.bilerp(dv, i, gw, tu, tv))
         }
     }
 
-    /// Fits the correction for a page of `width` x `height`. Each line becomes level at its mean row (cubic plus a
-    /// local residual, the end slope continued beyond its ends); rows between lines are interpolated, rows outside
-    /// keep the nearest line's offset. The left margin is fitted as a straight line (robust: indents and headings
-    /// drop out) and made vertical. Nil with fewer than 6 lines or an implausible offset (over 5 % of the page).
-    public static func fit(_ found: [Line], width W: Int, height H: Int) -> Correction? {
-        let spans = found.map { $0.x1 - $0.x0 }.sorted()
-        if ProcessInfo.processInfo.environment["AURA_DEBUG_TEXT"] != nil { print("text lines \(W)x\(H): \(found.count) found") }
-        guard spans.count >= 6 else { return nil }
-        let med = spans[spans.count / 2]
-        var lines = found.filter { $0.x1 - $0.x0 > 0.5 * med }.sorted { $0.meanY < $1.meanY }
-        // side-by-side columns: lines on the same row that do not overlap become one line
-        let gaps = zip(lines.dropFirst(), lines).map { $0.meanY - $1.meanY }.sorted()
-        let spacing = gaps.isEmpty ? 0 : gaps[gaps.count / 2]
-        var merged: [Line] = []
-        for l in lines {
-            if var p = merged.last, abs(p.meanY - l.meanY) < 0.3 * spacing {
-                if l.x0 >= p.x1 || l.x1 <= p.x0 {
-                    p.points = (p.points + l.points).sorted { $0.x < $1.x }
-                    p.x0 = min(p.x0, l.x0); p.x1 = max(p.x1, l.x1)
-                    merged[merged.count - 1] = p
-                } else if l.x1 - l.x0 > p.x1 - p.x0 { merged[merged.count - 1] = l }
-                continue
-            }
-            merged.append(l)
-        }
-        lines = merged
-        guard lines.count >= 6 else { return nil }
+    /// A curve that should be straight, as offsets from its mean position. `along` is x for a horizontal curve
+    /// (offsets in y), y for a vertical one (offsets in x).
+    struct Curve {
+        var pos: Float
+        var off: [Float]
+        var a0: Double, a1: Double
+    }
 
-        var ys: [Float] = [], dv: [[Float]] = [], spansX: [(Double, Double)] = []
-        for l in lines {
-            let px = l.points.map(\.x), py = l.points.map(\.y)
-            let c = polyfit(px, py, degree: px.count >= 12 ? 3 : 1)
-            // local residual: median of 5, then mean of 3
-            let r = zip(px, py).map { $1 - c($0) }
+    /// Curve through `pts` (along, across), sorted by along: cubic plus the residual (smoothed for text lines, exact
+    /// for user cues), continued with the end slope beyond its ends.
+    static func curve(_ pts: [SIMD2<Double>], length L: Int, smooth: Bool) -> Curve {
+        let px = pts.map(\.x), py = pts.map(\.y)
+        let c = polyfit(px, py, degree: px.count >= 12 ? 3 : px.count >= 3 ? 2 : 1)
+        let r = zip(px, py).map { $1 - c($0) }
+        var rm = r
+        if smooth {
+            // median of 5, then mean of 3
             let rm5 = r.indices.map { i -> Double in
                 let s = r[max(0, i - 2)...min(r.count - 1, i + 2)].sorted(); return s[s.count / 2]
             }
-            let rm = rm5.indices.map { i in (rm5[max(0, i - 1)] + rm5[i] + rm5[min(rm5.count - 1, i + 1)]) / 3 }
-            let a = px[0], b = px[px.count - 1]
-            let sa = (c(a + 1) - c(a - 1)) / 2, sb = (c(b + 1) - c(b - 1)) / 2
-            let mean = l.meanY
-            var row = [Float](repeating: 0, count: W)
-            var j = 0
-            for x in 0..<W {
-                let xf = Double(x)
-                var y: Double
-                if xf <= a { y = c(a) + rm[0] + (xf - a) * sa }
-                else if xf >= b { y = c(b) + rm[rm.count - 1] + (xf - b) * sb }
-                else {
-                    while j < px.count - 2 && px[j + 1] < xf { j += 1 }
-                    let t = (xf - px[j]) / max(1e-6, px[j + 1] - px[j])
-                    y = c(xf) + rm[j] * (1 - t) + rm[j + 1] * t
-                }
-                row[x] = Float(y - mean)
+            rm = rm5.indices.map { i in (rm5[max(0, i - 1)] + rm5[i] + rm5[min(rm5.count - 1, i + 1)]) / 3 }
+        }
+        let a = px[0], b = px[px.count - 1]
+        let sa = (c(a + 1) - c(a - 1)) / 2, sb = (c(b + 1) - c(b - 1)) / 2
+        let mean = py.reduce(0, +) / Double(py.count)
+        var off = [Float](repeating: 0, count: L)
+        var j = 0
+        for x in 0..<L {
+            let xf = Double(x)
+            var y: Double
+            if xf <= a { y = c(a) + rm[0] + (xf - a) * sa }
+            else if xf >= b { y = c(b) + rm[rm.count - 1] + (xf - b) * sb }
+            else {
+                while j < px.count - 2 && px[j + 1] < xf { j += 1 }
+                let t = (xf - px[j]) / max(1e-6, px[j + 1] - px[j])
+                y = c(xf) + rm[j] * (1 - t) + rm[min(rm.count - 1, j + 1)] * t
             }
-            ys.append(Float(mean)); dv.append(row); spansX.append((l.x0, l.x1))
+            off[x] = Float(y - mean)
         }
-        // left margin: robust straight line x0(y)
-        let Y = lines.map(\.meanY), S = lines.map(\.x0)
-        var keep = [Bool](repeating: true, count: Y.count)
-        var m = 0.0, q = 0.0
-        for _ in 0..<4 {
-            let yk = Y.indices.filter { keep[$0] }
-            guard yk.count >= 5 else { break }
-            let f = polyfit(yk.map { Y[$0] }, yk.map { S[$0] }, degree: 1)
-            q = f(0); m = f(1) - q
-            let res = Y.indices.map { abs(S[$0] - (m * Y[$0] + q)) }
-            let mad = yk.map { res[$0] }.sorted()[yk.count / 2] * 1.48
-            keep = res.map { $0 < max(6, 3 * mad) }
-        }
-        let inl = Y.indices.filter { keep[$0] }
-        var du = [Float](repeating: 0, count: H)
-        if inl.count >= 5, inl.count * 2 >= Y.count {
-            let y0 = inl.map { Y[$0] }.min()!, y1 = inl.map { Y[$0] }.max()!
-            let fitted = Y.map { m * min(y1, max(y0, $0)) + q }.sorted()
-            let ref = fitted[fitted.count / 2]
-            for y in 0..<H { du[y] = Float(m * min(y1, max(y0, Double(y))) + q - ref) }
-        }
-        if ProcessInfo.processInfo.environment["AURA_DEBUG_TEXT"] != nil {
-            print("text lines \(W)x\(H): margin x = \(m) * y + \(q)")
-            for i in Y.indices { print(String(format: "  y %6.0f  x %5.0f-%5.0f  %@  dv %.1f..%.1f", Y[i], S[i], lines[i].x1, keep[i] ? "in " : "out",
-                                                dv[i].min()!, dv[i].max()!)) }
-        }
-        // dv on a grid: each column uses only the lines over it (a little beyond their ends), so columns of text
-        // with their own line positions do not mix (magazine 2026-12-03 tore where they did); empty columns take the
-        // nearest covered ones, then a light blur across columns hides the seams.
-        let step = 8, gw = W / step + 2, gh = H / step + 2
-        let ext = 0.05 * Double(W)
-        var grid = [Float](repeating: 0, count: gw * gh)
-        var covered = [Bool](repeating: false, count: gw)
-        for gx in 0..<gw {
-            let x = min(W - 1, gx * step)
-            let idx = ys.indices.filter { Double(x) >= spansX[$0].0 - ext && Double(x) <= spansX[$0].1 + ext }
+        return Curve(pos: Float(mean), off: off, a0: a, a1: b)
+    }
+
+    /// Offsets on a grid [across][along]: at each along position, interpolated across between the curves that cover
+    /// it (5 % beyond their ends), the nearest curve's offset outside them; positions no curve covers take the nearest
+    /// covered ones. Side-by-side text columns do not mix (magazine 2026-12-03 tore where they did).
+    static func field(_ curves: [Curve], along L: Int, across A: Int, step: Int) -> [Float] {
+        let gl = L / step + 2, ga = A / step + 2
+        var grid = [Float](repeating: 0, count: gl * ga)
+        guard !curves.isEmpty else { return grid }
+        let cs = curves.sorted { $0.pos < $1.pos }
+        let ext = 0.05 * Double(L)
+        var covered = [Bool](repeating: false, count: gl)
+        for gi in 0..<gl {
+            let x = min(L - 1, gi * step)
+            let idx = cs.indices.filter { Double(x) >= cs[$0].a0 - ext && Double(x) <= cs[$0].a1 + ext }
             guard !idx.isEmpty else { continue }
-            covered[gx] = true
+            covered[gi] = true
             var k = 0
-            for gy in 0..<gh {
-                let y = Float(gy * step)
-                while k < idx.count - 1 && ys[idx[k + 1]] <= y { k += 1 }
+            for gj in 0..<ga {
+                let y = Float(gj * step)
+                while k < idx.count - 1 && cs[idx[k + 1]].pos <= y { k += 1 }
                 let v: Float
-                if y <= ys[idx[0]] { v = dv[idx[0]][x] }
-                else if y >= ys[idx[idx.count - 1]] { v = dv[idx[idx.count - 1]][x] }
+                if y <= cs[idx[0]].pos { v = cs[idx[0]].off[x] }
+                else if y >= cs[idx[idx.count - 1]].pos { v = cs[idx[idx.count - 1]].off[x] }
                 else {
-                    let lo = idx[k], hi = idx[k + 1]
-                    let t = (y - ys[lo]) / max(1e-3, ys[hi] - ys[lo])
-                    v = dv[lo][x] * (1 - t) + dv[hi][x] * t
+                    let lo = cs[idx[k]], hi = cs[idx[k + 1]]
+                    let t = (y - lo.pos) / max(1e-3, hi.pos - lo.pos)
+                    v = lo.off[x] * (1 - t) + hi.off[x] * t
                 }
-                grid[gy * gw + gx] = v
+                grid[gj * gl + gi] = v
             }
         }
-        let cov = (0..<gw).filter { covered[$0] }
-        guard !cov.isEmpty else { return nil }
-        for gx in 0..<gw where !covered[gx] {
-            let l = cov.last { $0 < gx }, r = cov.first { $0 > gx }
-            for gy in 0..<gh {
+        let cov = (0..<gl).filter { covered[$0] }
+        for gi in 0..<gl where !covered[gi] {
+            let l = cov.last { $0 < gi }, r = cov.first { $0 > gi }
+            for gj in 0..<ga {
                 switch (l, r) {
                 case let (l?, r?):
-                    let t = Float(gx - l) / Float(r - l)
-                    grid[gy * gw + gx] = grid[gy * gw + l] * (1 - t) + grid[gy * gw + r] * t
-                case let (l?, nil): grid[gy * gw + gx] = grid[gy * gw + l]
-                case let (nil, r?): grid[gy * gw + gx] = grid[gy * gw + r]
+                    let t = Float(gi - l) / Float(r - l)
+                    grid[gj * gl + gi] = grid[gj * gl + l] * (1 - t) + grid[gj * gl + r] * t
+                case let (l?, nil): grid[gj * gl + gi] = grid[gj * gl + l]
+                case let (nil, r?): grid[gj * gl + gi] = grid[gj * gl + r]
                 default: break
                 }
             }
         }
-        grid = BookFlattener.boxBlur(grid, gw, gh, radius: 2)
-        let maxShift = Double(max(grid.map(abs).max() ?? 0, du.map(abs).max() ?? 0))
-        guard maxShift < 0.05 * Double(H) else { return nil }
-        return Correction(grid: grid, gw: gw, gh: gh, step: step, du: du, lineCount: lines.count, maxShift: maxShift)
+        return BookFlattener.boxBlur(grid, gl, ga, radius: 2)
+    }
+
+    /// Fits the correction for a page of `width` x `height` from text lines and user cues (polylines in page pixels
+    /// that should be straight; mostly horizontal ones become level, mostly vertical ones upright). Each text line
+    /// and horizontal cue becomes level at its mean row; the left text margin (robust straight line through the line
+    /// starts: indents and headings drop out) and vertical cues become vertical at their mean column. Text lines
+    /// count only when there are at least 6. Nil when nothing is left or an offset is implausible (over 5 % of the
+    /// page).
+    public static func fit(_ found: [Line], cues: [[SIMD2<Double>]] = [], width W: Int, height H: Int) -> Correction? {
+        let debug = ProcessInfo.processInfo.environment["AURA_DEBUG_TEXT"] != nil
+        if debug {
+            print("text lines \(W)x\(H): \(found.count) found, \(cues.count) cues")
+            for c in cues { print("  cue " + c.map { String(format: "%.0f,%.0f", $0.x, $0.y) }.joined(separator: " ")) }
+        }
+        // user cues
+        var hCues: [[SIMD2<Double>]] = [], vCues: [[SIMD2<Double>]] = []
+        for c in cues where c.count >= 2 {
+            let xs = c.map(\.x), ys = c.map(\.y)
+            if xs.max()! - xs.min()! >= ys.max()! - ys.min()! { hCues.append(c.sorted { $0.x < $1.x }) }
+            else { vCues.append(c.map { SIMD2($0.y, $0.x) }.sorted { $0.x < $1.x }) }
+        }
+        // text lines
+        var lines: [Line] = []
+        let spans = found.map { $0.x1 - $0.x0 }.sorted()
+        if spans.count >= 6 {
+            let med = spans[spans.count / 2]
+            let sorted = found.filter { $0.x1 - $0.x0 > 0.5 * med }.sorted { $0.meanY < $1.meanY }
+            // side-by-side columns: lines on the same row that do not overlap become one line
+            let gaps = zip(sorted.dropFirst(), sorted).map { $0.meanY - $1.meanY }.sorted()
+            let spacing = gaps.isEmpty ? 0 : gaps[gaps.count / 2]
+            for l in sorted {
+                if var p = lines.last, abs(p.meanY - l.meanY) < 0.3 * spacing {
+                    if l.x0 >= p.x1 || l.x1 <= p.x0 {
+                        p.points = (p.points + l.points).sorted { $0.x < $1.x }
+                        p.x0 = min(p.x0, l.x0); p.x1 = max(p.x1, l.x1)
+                        lines[lines.count - 1] = p
+                    } else if l.x1 - l.x0 > p.x1 - p.x0 { lines[lines.count - 1] = l }
+                    continue
+                }
+                lines.append(l)
+            }
+            // a cue overrides a text line on the same row
+            lines.removeAll { l in hCues.contains { c in
+                let my = c.map(\.y).reduce(0, +) / Double(c.count)
+                return abs(my - l.meanY) < max(10, 0.5 * spacing) && c.last!.x > l.x0 && c.first!.x < l.x1
+            } }
+            if lines.count < 6 { lines = [] }
+        }
+        var hCurves = lines.map { curve($0.points, length: W, smooth: true) }
+        hCurves += hCues.map { curve($0, length: W, smooth: false) }
+        var vCurves = vCues.map { curve($0, length: H, smooth: false) }
+        // left text margin: robust straight line x0(y)
+        if lines.count >= 6 {
+            let Y = lines.map(\.meanY), S = lines.map(\.x0)
+            var keep = [Bool](repeating: true, count: Y.count)
+            var m = 0.0, q = 0.0
+            for _ in 0..<4 {
+                let yk = Y.indices.filter { keep[$0] }
+                guard yk.count >= 5 else { break }
+                let f = polyfit(yk.map { Y[$0] }, yk.map { S[$0] }, degree: 1)
+                q = f(0); m = f(1) - q
+                let res = Y.indices.map { abs(S[$0] - (m * Y[$0] + q)) }
+                let mad = yk.map { res[$0] }.sorted()[yk.count / 2] * 1.48
+                keep = res.map { $0 < max(6, 3 * mad) }
+            }
+            let inl = Y.indices.filter { keep[$0] }
+            if inl.count >= 5, inl.count * 2 >= Y.count {
+                let y0 = inl.map { Y[$0] }.min()!, y1 = inl.map { Y[$0] }.max()!
+                let pts = stride(from: y0, through: y1, by: max(1, (y1 - y0) / 20)).map { SIMD2($0, m * $0 + q) }
+                // a vertical cue near the margin wins
+                if !vCurves.contains(where: { abs(Double($0.pos) - (m * (y0 + y1) / 2 + q)) < 0.03 * Double(W) }) {
+                    vCurves.append(curve(pts, length: H, smooth: false))
+                }
+            }
+            if debug {
+                print("  margin x = \(m) * y + \(q)")
+                for i in Y.indices { print(String(format: "  y %6.0f  x %5.0f-%5.0f  %@", Y[i], S[i], lines[i].x1, keep[i] ? "in " : "out")) }
+            }
+        }
+        guard !hCurves.isEmpty || !vCurves.isEmpty else { return nil }
+        let step = 8, gw = W / step + 2, gh = H / step + 2
+        let dv = field(hCurves, along: W, across: H, step: step)
+        // vertical curves: along y, across x; transpose to [y][x]
+        let t = field(vCurves, along: H, across: W, step: step)
+        var du = [Float](repeating: 0, count: gw * gh)
+        for gy in 0..<gh { for gx in 0..<gw { du[gy * gw + gx] = t[gx * gh + gy] } }
+        let maxShift = Double(max(dv.map(abs).max() ?? 0, du.map(abs).max() ?? 0))
+        guard maxShift < 0.05 * Double(max(W, H)) else { return nil }
+        return Correction(dv: dv, du: du, gw: gw, gh: gh, step: step, lineCount: lines.count,
+                          cueCount: hCues.count + vCues.count, maxShift: maxShift)
     }
 
     /// Least-squares polynomial (x normalised for conditioning); returns the fitted function.

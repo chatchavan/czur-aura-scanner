@@ -56,6 +56,11 @@ struct ContentView: View {
                 .resizable()
                 .aspectRatio(contentMode: .fit)
                 .overlay { CropOverlay(crop: model.selectedCrop) }
+                .overlay {
+                    if model.previewIsOriginal, let c = model.selectedCapture {
+                        CueOverlay(cues: c.options.cues, pending: model.pendingCue, marking: model.markingCues) { model.addCuePoint($0) }
+                    }
+                }
                 .padding(12)
         } else {
             placeholder("No page selected", system: "doc")
@@ -190,7 +195,37 @@ struct ProcessPanel: View {
                     if c.options.mode == .book && c.laser == nil {
                         Text("No laser frame for this scan: pages are not flattened.").font(.caption).foregroundStyle(.secondary)
                     }
+                    if c.options.mode == .book && c.options.flatten && c.laser != nil {
+                        if model.markingCues {
+                            VStack(alignment: .leading, spacing: 6) {
+                                Text("Click along an edge, rule or row that should be straight, then Finish Line. Mark rows across the page or columns down it.")
+                                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                                HStack {
+                                    Button("Finish Line") { model.finishCue() }
+                                        .keyboardShortcut(.return, modifiers: [])
+                                        .disabled(model.pendingCue.count < 2)
+                                    Button("Undo") { model.removeLastCue() }
+                                        .keyboardShortcut("z", modifiers: .command)
+                                        .disabled(model.pendingCue.isEmpty && c.options.cues.isEmpty)
+                                }
+                                HStack {
+                                    Button("Clear All") { model.clearCues() }.disabled(c.options.cues.isEmpty && model.pendingCue.isEmpty)
+                                    Spacer()
+                                    Button("Done") { model.stopMarking() }.keyboardShortcut(.escape, modifiers: [])
+                                }
+                            }
+                        } else {
+                            HStack {
+                                Button("Mark Straight Lines…") { model.startMarking() }
+                                    .help("Mark lines on the photo that should come out straight (table rules, grids, page edges); useful where there is no text")
+                                if !c.options.cues.isEmpty {
+                                    Text("\(c.options.cues.count) marked").font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
                     Toggle("Show original photo", isOn: $model.showOriginal)
+                        .disabled(model.markingCues)
                     ForEach(c.warnings, id: \.self) { w in
                         Label(w, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange)
                             .fixedSize(horizontal: false, vertical: true)
@@ -347,5 +382,42 @@ struct CropOverlay: View {
             }
         }
         .allowsHitTesting(false)
+    }
+}
+
+/// Marked straight lines on the original photo; while marking, clicks add points to the pending line.
+struct CueOverlay: View {
+    let cues: [[CGPoint]]
+    let pending: [CGPoint]
+    let marking: Bool
+    let add: (CGPoint) -> Void
+
+    var body: some View {
+        GeometryReader { g in
+            let sz = g.size
+            let pt = { (p: CGPoint) in CGPoint(x: p.x * sz.width, y: p.y * sz.height) }
+            ZStack {
+                ForEach(cues.indices, id: \.self) { i in
+                    Path { p in p.addLines(cues[i].map(pt)) }.stroke(Color.orange, lineWidth: 2)
+                    ForEach(cues[i].indices, id: \.self) { k in
+                        Circle().fill(Color.orange).frame(width: 6, height: 6).position(pt(cues[i][k]))
+                    }
+                }
+                if !pending.isEmpty {
+                    Path { p in p.addLines(pending.map(pt)) }.stroke(Color.yellow, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+                    ForEach(pending.indices, id: \.self) { k in
+                        Circle().stroke(Color.yellow, lineWidth: 2).frame(width: 9, height: 9).position(pt(pending[k]))
+                    }
+                }
+                if marking {
+                    Rectangle().fill(Color.clear).contentShape(Rectangle())
+                        .onTapGesture(coordinateSpace: .local) { loc in
+                            add(CGPoint(x: loc.x / max(1, sz.width), y: loc.y / max(1, sz.height)))
+                        }
+                }
+            }
+            .frame(width: sz.width, height: sz.height)
+        }
+        .allowsHitTesting(marking)
     }
 }
