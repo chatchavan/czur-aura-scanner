@@ -92,7 +92,7 @@ public enum ScanProcessor {
                     notes.append(String(format: "straightened along %@ (up to %.0f px)", what, flat.textShift))
                 }
                 if !o.cues.isEmpty && flat.cues < o.cues.count {
-                    notes.append("\(o.cues.count - flat.cues) marked line\(o.cues.count - flat.cues == 1 ? "" : "s") not on a page")
+                    notes.append("\(o.cues.count - flat.cues) marked line\(o.cues.count - flat.cues == 1 ? "" : "s") not used (fewer than 2 points on one page, or the correction looked implausible)")
                 }
                 if flat.spineDegrees != 0 { notes.append(String(format: "book turned %.1f° upright", flat.spineDegrees)) }
                 notes.append(String(format: "longest unseen laser stretch %.0f%% of a line", flat.gapShare * 100))

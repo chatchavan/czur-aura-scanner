@@ -196,34 +196,27 @@ public enum BookFlattener {
                                geometry g: AuraGeometry, straightenText: Bool = false,
                                cues: [[SIMD2<Double>]] = []) -> Result? {
         let w = scan.width
-        // cues in preview pixels, a point every 4 px along each polyline
-        let previewCues: [[SIMD2<Double>]] = cues.map { c in
-            let p = c.map { SIMD2(($0.x - m.dx) / m.scale, ($0.y - m.dy) / m.scale) }
-            guard p.count >= 2 else { return p }
-            var out: [SIMD2<Double>] = []
-            for (a, b) in zip(p, p.dropFirst()) {
-                let n = max(1, Int((simd_length(b - a) / 4).rounded(.up)))
-                for k in 0..<n { out.append(a + (b - a) * Double(k) / Double(n)) }
-            }
-            out.append(p[p.count - 1])
-            return out
-        }, h = scan.height
+        // cues in preview pixels: only the clicked points. The straight segment between two clicks in the photo is
+        // not the feature (a rule or edge on a curved page curves away from it); making it straight sheared the
+        // text near the cue (T4 header and ruler, 2026-12-03).
+        let previewCues: [[SIMD2<Double>]] = cues.map { c in c.map { SIMD2(($0.x - m.dx) / m.scale, ($0.y - m.dy) / m.scale) } }, h = scan.height
         let s0 = g.stillPxPerMM / m.scale              // px per mm in the preview frame
         let cx = (Double(still.width) / 2 - m.dx) / m.scale
         let cy = (Double(still.height) / 2 - m.dy) / m.scale
         // per line: height (mm) along x; zero off the page
         var z: [[Double]] = [], ly: [[Double]] = []
         for i in scan.lines.indices {
-            let d = scan.displacement(i)
+            let (d, line) = extendToPageEdges(scan: scan, line: i, mask: mask)
             var zi = [Double](repeating: 0, count: w)
+            var onPageCols = [Bool](repeating: false, count: w)
             for x in 0..<w {
-                let y = scan.lines[i][x]
+                let y = line[x]
                 guard !y.isNaN else { continue }
                 let yi = min(h - 1, max(0, Int(y.rounded())))
-                if mask[yi * w + x] == 1 { zi[x] = d[x] / s0 / g.laserGain }
+                if mask[yi * w + x] == 1 { zi[x] = d[x] / s0 / g.laserGain; onPageCols[x] = true }
             }
-            z.append(smooth(zi, radius: 4))
-            ly.append(LaserLines.interpolateNaN(scan.lines[i]).map { $0.isNaN ? 0 : $0 })
+            z.append(smoothOnPage(zi, onPage: onPageCols, radius: 20))
+            ly.append(LaserLines.interpolateNaN(line).map { $0.isNaN ? 0 : $0 })
         }
         let maxZ = z.flatMap { $0 }.max() ?? 0
         // height field: linear in y between the lines, constant outside
@@ -394,6 +387,39 @@ public enum BookFlattener {
                       textLines: textLines, textShift: textShift, cues: cueCount)
     }
 
+    /// Displacement and line position of laser line `i`, with the stretches between the outermost measured point on
+    /// the page and the page edge continued from the trend of the last 40 measured columns (never rising, never below
+    /// the mat). Where the laser is not seen near a page edge, the line was bridged straight to the mat beyond the
+    /// edge, so the height fell to zero on the page; that steep slope stretched the text by up to 4x near T4's outer
+    /// edge (2026-12-03). Gaps between measured stretches stay interpolated.
+    static func extendToPageEdges(scan: LaserScan, line i: Int, mask: [UInt8]) -> (d: [Double], line: [Double]) {
+        let w = scan.width, h = scan.height
+        var d = scan.displacement(i), line = scan.lines[i]
+        guard i < scan.measured.count else { return (d, line) }
+        let meas = scan.measured[i]
+        func onPage(_ x: Int, _ y: Double) -> Bool {
+            guard !y.isNaN else { return false }
+            return mask[min(h - 1, max(0, Int(y.rounded()))) * w + x] == 1
+        }
+        let good = (0..<w).filter { meas[$0] && onPage($0, line[$0]) }
+        guard let first = good.first, let last = good.last, last - first > 20 else { return (d, line) }
+        for (start, dir) in [(last, 1), (first, -1)] {
+            let near = (dir == 1 ? good.reversed() : good).prefix(40)
+            let xs = near.map(Double.init), ds = near.map { d[$0] }
+            let f = TextLines.polyfit(xs, ds, degree: 1)
+            let d0 = f(Double(start)), slope = f(Double(start) + 1) - d0
+            var x = start + dir
+            while x >= 0 && x < w && !(meas[x] && onPage(x, line[x])) {
+                let dp = min(max(0, d0 + slope * Double(x - start)), max(0, d0))
+                let yp = scan.baseline(i, Double(x)) - dp
+                guard onPage(x, yp) else { break }
+                d[x] = dp; line[x] = yp
+                x += dir
+            }
+        }
+        return (d, line)
+    }
+
     /// Height along one column from the heights at the laser lines (`ys` ascending). Cubic Hermite between the lines
     /// (Catmull-Rom slopes), so the height has no corner at a line: a corner there changes the unrolling abruptly and
     /// shears the text into italics around the laser lines (T3/T4 2026-12-03). Beyond the outer lines the slope
@@ -487,6 +513,29 @@ public enum BookFlattener {
             dst[o + c] = UInt8(max(0, min(255, (a * (1 - ty) + b * ty).rounded())))
         }
         dst[o + 3] = 255
+    }
+
+    /// Height along a laser line smoothed over ±`radius` columns of the page only, each side of the gutter (the
+    /// deepest valley) on its own, so neither the gutter nor the page edges are blunted. ±4 columns left the laser's
+    /// pixel noise in the height; beyond the outer lines the perspective magnified it into word-sized jumps of the
+    /// text lines (T4 bottom lines, 2026-12-03). ±20 preview columns is about 6 mm on the page.
+    static func smoothOnPage(_ z: [Double], onPage: [Bool], radius r: Int) -> [Double] {
+        let n = z.count
+        var cut = n
+        if let g = valley(z), g > r, g < n - r { cut = g }
+        var out = [Double](repeating: 0, count: n)
+        for (lo, hi) in [(0, cut), (cut, n)] where hi > lo {
+            var pz = [Double](repeating: 0, count: hi - lo + 1), pc = [Double](repeating: 0, count: hi - lo + 1)
+            for x in lo..<hi {
+                pz[x - lo + 1] = pz[x - lo] + (onPage[x] ? z[x] : 0)
+                pc[x - lo + 1] = pc[x - lo] + (onPage[x] ? 1 : 0)
+            }
+            for x in lo..<hi where onPage[x] {
+                let a = max(lo, x - r) - lo, b = min(hi - 1, x + r) - lo + 1
+                out[x] = (pz[b] - pz[a]) / max(1, pc[b] - pc[a])
+            }
+        }
+        return out
     }
 
     static func smooth(_ v: [Double], radius r: Int) -> [Double] {

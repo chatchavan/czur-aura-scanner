@@ -290,3 +290,28 @@ struct CueTests {
         }
     }
 }
+
+struct PageEdgeTests {
+    /// The laser is not seen over the last 60 columns of the page: the height continues its trend to the page edge
+    /// instead of ramping down to the mat (that ramp stretched T4's text, 2026-12-03).
+    @Test func unseenEdgeContinuesTheTrend() {
+        let w = 400, h = 300, base = 250.0
+        // page from x 50 to 349 (mask rows 0...299); height falls gently towards the right edge
+        var mask = [UInt8](repeating: 0, count: w * h)
+        for y in 0..<h { for x in 50..<350 { mask[y * w + x] = 1 } }
+        let trueD = { (x: Int) in 60.0 - 0.05 * Double(x - 50) }
+        var line = [Double](repeating: base, count: w), meas = [Bool](repeating: true, count: w)
+        for x in 50..<350 { line[x] = base - trueD(x) }
+        // unseen 290...349: the detector bridged the gap straight to the mat at 350
+        for x in 290..<350 {
+            meas[x] = false
+            let t = Double(x - 289) / 61
+            line[x] = (base - trueD(289)) * (1 - t) + base * t
+        }
+        var scan = LaserScan(width: w, height: h, lines: [line], baselines: [(0, base)])
+        scan.measured = [meas]
+        let (d, _) = BookFlattener.extendToPageEdges(scan: scan, line: 0, mask: mask)
+        for x in stride(from: 290, to: 350, by: 10) { #expect(abs(d[x] - trueD(x)) < 1, "x \(x): \(d[x]) vs \(trueD(x))") }
+        #expect(d[380] == 0)
+    }
+}

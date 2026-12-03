@@ -198,7 +198,7 @@ struct ProcessPanel: View {
                     if c.options.mode == .book && c.options.flatten && c.laser != nil {
                         if model.markingCues {
                             VStack(alignment: .leading, spacing: 6) {
-                                Text("Click along an edge, rule or row that should be straight, then Finish Line. Mark rows across the page or columns down it.")
+                                Text("Click points exactly on an edge, rule or row that should be straight (3 or more where it curves; keep each line on one page), then Finish Line.")
                                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                                 HStack {
                                     Button("Finish Line") { model.finishCue() }

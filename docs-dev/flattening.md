@@ -28,6 +28,13 @@ Measured on the Aura with the printed test pages (`Sample/targets/`); raw data i
    onto a red outline in a picture does not (magazine scan: the middle line had jumped 70 px onto a pink book
    outline and stretched single letters). Median filter, outliers out; columns without samples are interpolated.
 4. Height z = displacement / (px per mm) / `laserGain` (0.75), only where the line lies on the page.
+   Where the laser is not seen between the outermost measured point and the page edge, the displacement continues
+   the trend of the last 40 measured columns (never rising, never below the mat) up to the page edge
+   (`extendToPageEdges`). The line used to be bridged straight to the mat beyond the edge, so the height fell to zero
+   on the page: that slope stretched T4's text near its outer edge up to 4x (2026-12-03, run 104104Z) and also
+   explained the earlier "slightly magnified band" there. z is then smoothed over ±20 preview columns (~6 mm), over
+   the page only and each side of the gutter on its own (`smoothOnPage`); ±4 left the laser's pixel noise in, which
+   the perspective turned into word-sized jumps of the lines below the lowest laser line.
 5. Height field: linear in y between the three lines, constant outside (continuing the trend of the last two lines
    made T3/T4 worse), box blur.
 6. Perspective removal with camera height `cameraHeight` (260 mm): q = c + (p - c)(1 - z/H).
@@ -40,7 +47,7 @@ Measured on the Aura with the printed test pages (`Sample/targets/`); raw data i
    darker than 0.65 x the local background (half size), letters joined along rows (gap w/60), components wider than
    1/7 of the page, of text height, with paper above and below (not a page edge); the line's ends leave out pieces
    more than half a line height away (T4's bullet dots); points at the 85th percentile of the ink rows (near the
-   baseline). Each line becomes level at its mean row (cubic + local residual); the row offset lives on an 8 px grid
+   baseline). Each line becomes level at its mean row (a cubic; a local residual followed descenders word by word); the row offset lives on an 8 px grid
    where each column only uses the lines over it (5 % beyond their ends: side-by-side columns do not mix), empty
    columns take the nearest covered ones. The left margin (robust straight line through the line starts) is made
    vertical. The correction is composed with the unrolling map, so the still is resampled once. Skipped with fewer
@@ -101,8 +108,10 @@ For pages without text (grids, tables, pictures): in the Scan N panel, "Mark Str
 photo; clicks along a rule, edge or row of dots make a polyline, Finish Line (Return) adds it, Undo (Cmd-Z) removes
 the last point or line. Cues are stored per capture as fractions of the first photo (`CaptureOptions.cues`), so they
 survive reprocessing; CLI `aura process --cue "x,y x,y ..."` (still pixels, repeatable).
-In the flattener each cue is densified (4 preview px), turned with the book when it is turned upright, and located
-on each unrolled page by searching the inverse map (nearest node, one Newton step). Mostly horizontal cues join the
+In the flattener only the clicked points count (turned with the book when it is turned upright, then located on each
+unrolled page by searching the inverse map: nearest node, one Newton step): two clicks say "these points are level",
+more clicks give the shape. An earlier version also used the straight segments between clicks, but on a curved page
+the feature curves away from them, and straightening them sheared the text near the cue (T4 header and ruler). Mostly horizontal cues join the
 text lines (a cue replaces a text line on the same row); mostly vertical cues and the text margin form the column
 field (`du` on the same 8 px grid as `dv`). Text lines still need 6; cues work alone.
 Measured on T2 in a book (three rows of dots marked, every 4th dot clicked): the marked rows' bend 8.4 -> 2.9 px and

@@ -140,20 +140,14 @@ public enum TextLines {
         var a0: Double, a1: Double
     }
 
-    /// Curve through `pts` (along, across), sorted by along: cubic plus the residual (smoothed for text lines, exact
-    /// for user cues), continued with the end slope beyond its ends.
+    /// Curve through `pts` (along, across), sorted by along: a cubic (text lines) or a polynomial through the clicked
+    /// points (user cues, exact), continued with the end slope beyond its ends.
     static func curve(_ pts: [SIMD2<Double>], length L: Int, smooth: Bool) -> Curve {
         let px = pts.map(\.x), py = pts.map(\.y)
         let c = polyfit(px, py, degree: px.count >= 12 ? 3 : px.count >= 3 ? 2 : 1)
         let r = zip(px, py).map { $1 - c($0) }
-        var rm = r
-        if smooth {
-            // median of 5, then mean of 3
-            let rm5 = r.indices.map { i -> Double in
-                let s = r[max(0, i - 2)...min(r.count - 1, i + 2)].sorted(); return s[s.count / 2]
-            }
-            rm = rm5.indices.map { i in (rm5[max(0, i - 1)] + rm5[i] + rm5[min(rm5.count - 1, i + 1)]) / 3 }
-        }
+        // text lines: the cubic alone (a local residual followed the descenders word by word); cues: exact
+        let rm = smooth ? r.map { _ in 0 } : r
         let a = px[0], b = px[px.count - 1]
         let sa = (c(a + 1) - c(a - 1)) / 2, sb = (c(b + 1) - c(b - 1)) / 2
         let mean = py.reduce(0, +) / Double(py.count)
@@ -306,6 +300,11 @@ public enum TextLines {
         var du = [Float](repeating: 0, count: gw * gh)
         for gy in 0..<gh { for gx in 0..<gw { du[gy * gw + gx] = t[gx * gh + gy] } }
         let maxShift = Double(max(dv.map(abs).max() ?? 0, du.map(abs).max() ?? 0))
+        if debug {
+            print(String(format: "  max shift dv %.0f du %.0f px (limit %.0f)", dv.map(abs).max() ?? 0, du.map(abs).max() ?? 0, 0.05 * Double(max(W, H))))
+            for c in hCurves where c.off.map(abs).max()! > 40 { print(String(format: "  h curve at %.0f, x %.0f-%.0f: offsets %.0f..%.0f", c.pos, c.a0, c.a1, c.off.min()!, c.off.max()!)) }
+            for c in vCurves { print(String(format: "  v curve at %.0f, y %.0f-%.0f: offsets %.0f..%.0f", c.pos, c.a0, c.a1, c.off.min()!, c.off.max()!)) }
+        }
         guard maxShift < 0.05 * Double(max(W, H)) else { return nil }
         return Correction(dv: dv, du: du, gw: gw, gh: gh, step: step, lineCount: lines.count,
                           cueCount: hCues.count + vCues.count, maxShift: maxShift)
