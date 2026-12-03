@@ -237,3 +237,35 @@ struct BookModeSheetTests {
         #expect(out.pages[0].width == frame.width && out.pages[0].pixels == frame.pixels)
     }
 }
+
+struct TextLineTests {
+    /// Twelve lines of block "letters" along a tilted, bowed curve: the correction maps each level output row back
+    /// onto its curve.
+    @Test func bowedLinesAreStraightened() throws {
+        let W = 1200, H = 1600
+        var px = [UInt8](repeating: 245, count: W * H * 4)
+        func curve(_ i: Int, _ x: Double) -> Double { 200 + 100 * Double(i) + 0.02 * (x - 600) + 3e-5 * (x - 600) * (x - 600) }
+        for i in 0..<12 {
+            var x = 150
+            var k = 0
+            while x < 1050 {
+                let base = Int(curve(i, Double(x + 6)).rounded())
+                for xx in x..<(x + 12) { for y in (base - 16)...base { let o = (y * W + xx) * 4; px[o] = 20; px[o + 1] = 20; px[o + 2] = 20 } }
+                k += 1
+                x += k % 5 == 0 ? 30 : 16
+            }
+        }
+        let b = Bitmap(width: W, height: H, pixels: px)
+        let found = TextLines.detect(b)
+        #expect(found.count == 12)
+        let corr = try #require(TextLines.fit(found, width: W, height: H))
+        // a level row through the middle of a line maps onto the curve (85th-percentile ink is ~3 px above the base)
+        for (i, l) in found.sorted(by: { $0.meanY < $1.meanY }).enumerated() {
+            for x in stride(from: 200.0, through: 1000, by: 100) {
+                let (sx, sy) = corr.apply(Float(x), Float(l.meanY))
+                #expect(abs(Double(sy) - (curve(i, Double(sx)) - 2.5)) < 2.5, "line \(i) x \(x): \(sy) vs \(curve(i, Double(sx)))")
+                #expect(abs(Double(sx) - x) < 2)
+            }
+        }
+    }
+}

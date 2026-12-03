@@ -335,13 +335,14 @@ struct Process: ParsableCommand {
     @Flag(help: "Book mode: do not flatten with the laser lines.") var noFlatten = false
     @Flag(help: "Book mode: do not split the spread.") var noSplit = false
     @Flag(help: "Do not straighten the page.") var noDeskew = false
+    @Flag(help: "Book mode: do not straighten along the text lines.") var noTextLines = false
 
     func run() throws {
         guard let m = ScanProcessor.Mode(rawValue: mode) else { throw ValidationError("--mode book, flat or raw") }
         let load = { (p: String) throws -> CGImage in try PageEditor.loadImage(URL(fileURLWithPath: p)) }
         var o = ScanProcessor.Options()
         o.removeFingers = !keepFingers
-        o.flatten = !noFlatten; o.split = !noSplit; o.deskew = !noDeskew
+        o.flatten = !noFlatten; o.split = !noSplit; o.deskew = !noDeskew; o.straightenText = !noTextLines
         if let v = laserGain { o.geometry.laserGain = v }
         if let v = cameraHeight { o.geometry.cameraHeight = v }
         let t0 = Date()

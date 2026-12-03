@@ -40,6 +40,9 @@ public enum BookFlattener {
         public var spineDegrees: Double = 0
         /// Longest interpolated stretch of a laser line, as a share of its length on the page, 0-1.
         public var gapShare: Double = 0
+        /// Text lines used to straighten the pages (0: not straightened), and the largest shift in pixels.
+        public var textLines = 0
+        public var textShift = 0.0
     }
 
     /// The still resampled to the laser frame's pixel grid (box average): the scene without the laser.
@@ -121,7 +124,7 @@ public enum BookFlattener {
     /// `reference`: the photo taken with the laser frame, if `still` was changed since (two-shot finger removal
     /// replaces the hands, but the laser frame still shows them, so they must still be left out of the line search).
     public static func flatten(still: Bitmap, laserFrame: Bitmap, cleanFrame: Bitmap? = nil, reference refStill: Bitmap? = nil,
-                               geometry g: AuraGeometry = AuraGeometry()) -> Result? {
+                               geometry g: AuraGeometry = AuraGeometry(), straightenText: Bool = true) -> Result? {
         // The model assumes a vertical spine (height filled in per column, pages unrolled along rows). A book lying
         // turned (7° on 2026-12-03) made the text wobble at the laser lines: turn all pictures upright first.
         if let scan = LaserLines.detect(laserFrame), let tilt = spineTilt(scan), abs(tilt) > 1 {
@@ -135,12 +138,13 @@ public enum BookFlattener {
             if best.deg != 0 {
                 let turn = { (b: Bitmap) in b.rotated(counterClockwiseDegrees: best.deg, fill: fill) }
                 guard var r = flattenUpright(still: turn(still), laserFrame: turn(laserFrame), cleanFrame: cleanFrame.map(turn),
-                                             reference: refStill.map(turn), geometry: g) else { return nil }
+                                             reference: refStill.map(turn), geometry: g, straightenText: straightenText) else { return nil }
                 r.spineDegrees = best.deg
                 return r
             }
         }
-        return flattenUpright(still: still, laserFrame: laserFrame, cleanFrame: cleanFrame, reference: refStill, geometry: g)
+        return flattenUpright(still: still, laserFrame: laserFrame, cleanFrame: cleanFrame, reference: refStill, geometry: g,
+                              straightenText: straightenText)
     }
 
     /// Angle of the spine from vertical (degrees, x growing downwards is positive): a line through the gutter point
@@ -160,7 +164,7 @@ public enum BookFlattener {
     }
 
     static func flattenUpright(still: Bitmap, laserFrame: Bitmap, cleanFrame: Bitmap?, reference refStill: Bitmap?,
-                               geometry g: AuraGeometry) -> Result? {
+                               geometry g: AuraGeometry, straightenText: Bool) -> Result? {
         let map = FrameMapping(preview: (laserFrame.width, laserFrame.height), still: (still.width, still.height))
         // red printing (seen in the still, which has no laser) is left out of the line search
         let ref = reference(still: refStill ?? still, width: laserFrame.width, height: laserFrame.height, mapping: map)
@@ -170,13 +174,14 @@ public enum BookFlattener {
         if (scan?.lines.count ?? 0) < (plain?.lines.count ?? 0) { scan = plain }
         guard let scan, !scan.lines.isEmpty else { return nil }
         let mask = pageMask(cleanFrame ?? ref)
-        guard var r = flatten(still: still, scan: scan, pageMask: mask, mapping: map, geometry: g) else { return nil }
+        guard var r = flatten(still: still, scan: scan, pageMask: mask, mapping: map, geometry: g,
+                              straightenText: straightenText) else { return nil }
         r.gapShare = gapShare(scan: scan, pageMask: mask)
         return r
     }
 
     public static func flatten(still: Bitmap, scan: LaserScan, pageMask mask: [UInt8], mapping m: FrameMapping,
-                               geometry g: AuraGeometry) -> Result? {
+                               geometry g: AuraGeometry, straightenText: Bool = false) -> Result? {
         let w = scan.width, h = scan.height
         let s0 = g.stillPxPerMM / m.scale              // px per mm in the preview frame
         let cx = (Double(still.width) / 2 - m.dx) / m.scale
@@ -229,6 +234,7 @@ public enum BookFlattener {
         }
         let sc = Float(m.scale)
         var images: [(px: [UInt8], w: Int)] = []
+        var textLines = 0, textShift = 0.0
         for (cols, anchor) in parts {
             let x0 = cols.lowerBound, cw = cols.count
             // u: arc length of (q_x, z) along each row, from the anchor column
@@ -278,25 +284,37 @@ public enum BookFlattener {
                     mapX[i * nu + k] = Xs[y * nu + k] * (1 - t) + Xs[(y + 1) * nu + k] * t
                 }
             }
-            // render at still resolution
+            // render at still resolution; `corr` maps each output pixel to where the plain unrolling has it
             let ow = Int(Float(nu) * sc), oh = Int(Float(nv) * sc)
-            var out = [UInt8](repeating: 0, count: ow * oh * 4)
-            still.pixels.withUnsafeBufferPointer { src in
-                out.withUnsafeMutableBufferPointer { dst in
-                    for oy in 0..<oh {
-                        let fv = Float(oy) / sc
-                        let i0 = min(nv - 2, Int(fv)), tv = fv - Float(i0)
-                        for ox in 0..<ow {
-                            let fu = Float(ox) / sc
-                            let j0 = min(nu - 2, Int(fu)), tu = fu - Float(j0)
-                            let a = i0 * nu + j0
-                            if mapX[a] < 0 || mapX[a + 1] < 0 || mapX[a + nu] < 0 || mapX[a + nu + 1] < 0 { continue }
-                            let px = bilerp(mapX, a, nu, tu, tv), py = bilerp(mapY, a, nu, tu, tv)
-                            let sx = Double(px) * m.scale + m.dx, sy = Double(py) * m.scale + m.dy
-                            sample(src, still.width, still.height, sx, sy, dst, (oy * ow + ox) * 4)
+            func render(_ corr: TextLines.Correction?) -> [UInt8] {
+                var out = [UInt8](repeating: 0, count: ow * oh * 4)
+                still.pixels.withUnsafeBufferPointer { src in
+                    out.withUnsafeMutableBufferPointer { dst in
+                        for oy in 0..<oh {
+                            for ox in 0..<ow {
+                                var (cx, cy) = (Float(ox), Float(oy))
+                                if let corr { (cx, cy) = corr.apply(cx, cy) }
+                                let fu = cx / sc, fv = cy / sc
+                                guard fu >= 0, fv >= 0 else { continue }
+                                let i0 = Int(fv), j0 = Int(fu)
+                                guard i0 <= nv - 2, j0 <= nu - 2 else { continue }
+                                let tv = fv - Float(i0), tu = fu - Float(j0)
+                                let a = i0 * nu + j0
+                                if mapX[a] < 0 || mapX[a + 1] < 0 || mapX[a + nu] < 0 || mapX[a + nu + 1] < 0 { continue }
+                                let px = bilerp(mapX, a, nu, tu, tv), py = bilerp(mapY, a, nu, tu, tv)
+                                let sx = Double(px) * m.scale + m.dx, sy = Double(py) * m.scale + m.dy
+                                sample(src, still.width, still.height, sx, sy, dst, (oy * ow + ox) * 4)
+                            }
                         }
                     }
                 }
+                return out
+            }
+            var out = render(nil)
+            if straightenText,
+               let corr = TextLines.fit(TextLines.detect(Bitmap(width: ow, height: oh, pixels: out)), width: ow, height: oh) {
+                out = render(corr)
+                textLines += corr.lineCount; textShift = max(textShift, corr.maxShift)
             }
             images.append((out, ow))
         }
@@ -313,7 +331,8 @@ public enum BookFlattener {
             xo += im.w
         }
         let gutter: Int? = images.count == 2 ? images[0].w : nil
-        return Result(image: Bitmap(width: total, height: oh, pixels: spread), gutterX: gutter, maxHeightMM: maxZ, scan: scan)
+        return Result(image: Bitmap(width: total, height: oh, pixels: spread), gutterX: gutter, maxHeightMM: maxZ, scan: scan,
+                      textLines: textLines, textShift: textShift)
     }
 
     /// Height along one column from the heights at the laser lines (`ys` ascending). Cubic Hermite between the lines

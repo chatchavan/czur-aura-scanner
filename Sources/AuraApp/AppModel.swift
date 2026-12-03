@@ -16,6 +16,7 @@ struct CaptureOptions: Equatable, Codable {
     var mode: ScanProcessor.Mode
     var flatten = true
     var split = true
+    var straightenText = true
     var removeFingers = true
     var useSecondShot = true
     var straighten = true
@@ -272,7 +273,7 @@ final class AppModel {
                 let second = o.useSecondShot ? try cap.second.map(PageEditor.loadImage) : nil
                 var opts = ScanProcessor.Options()
                 opts.removeFingers = o.removeFingers; opts.deskew = o.straighten
-                opts.flatten = o.flatten; opts.split = o.split
+                opts.flatten = o.flatten; opts.split = o.split; opts.straightenText = o.straightenText
                 opts.dpi = AuraModel.dpi(forImageWidth: still.width)
                 let r = try ScanProcessor.process(still: still, secondStill: second, laserFrame: try cap.laser.map(PageEditor.loadImage),
                                                   cleanFrame: try cap.clean.map(PageEditor.loadImage), mode: o.mode, options: opts)
@@ -295,6 +296,8 @@ final class AppModel {
             let at = pages.firstIndex { $0.captureID == id } ?? pages.count
             pages.removeAll { $0.captureID == id }
             pages.insert(contentsOf: fresh, at: min(at, pages.count))
+            // superseded processed pages (never the raw photos)
+            for p in old where p.rawURL.lastPathComponent.hasPrefix("page-") { try? FileManager.default.removeItem(at: p.rawURL) }
             captures[ci2].notes = out.notes
             captures[ci2].warnings = out.warnings
             saveManifest()

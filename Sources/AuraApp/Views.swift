@@ -176,6 +176,8 @@ struct ProcessPanel: View {
                     if c.options.mode == .book {
                         toggle("Flatten curved pages", \.flatten, help: "Use the laser lines to unroll the curved pages")
                             .disabled(c.laser == nil)
+                        toggle("Straighten text lines", \.straightenText, help: "After flattening, make the printed text lines straight and level, and the left margin vertical")
+                            .disabled(c.laser == nil || !c.options.flatten)
                         toggle("Split into two pages", \.split, help: "Cut the spread at the gutter")
                     }
                     if c.options.mode != .raw {

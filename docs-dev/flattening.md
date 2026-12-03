@@ -35,6 +35,22 @@ Measured on the Aura with the printed test pages (`Sample/targets/`); raw data i
    centre, the varying arc over the gutter wall sheared the far page edge; per-row gutter columns tore the page); v = q_y. Inverted row by row, then column by column,
    sampled from the full-resolution still.
 8. Gutter: deepest valley of the height profile between the two page tops; pages cropped to their paper.
+9. Text lines (`TextLines.swift`, on by default, app "Straighten text lines", CLI `--no-text-lines`): the laser
+   sees the height only along three lines, so each unrolled page is checked against its printed text. Lines: ink
+   darker than 0.65 x the local background (half size), letters joined along rows (gap w/60), components wider than
+   1/7 of the page, of text height, with paper above and below (not a page edge); the line's ends leave out pieces
+   more than half a line height away (T4's bullet dots); points at the 85th percentile of the ink rows (near the
+   baseline). Each line becomes level at its mean row (cubic + local residual); the row offset lives on an 8 px grid
+   where each column only uses the lines over it (5 % beyond their ends: side-by-side columns do not mix), empty
+   columns take the nearest covered ones. The left margin (robust straight line through the line starts) is made
+   vertical. The correction is composed with the unrolling map, so the still is resampled once. Skipped with fewer
+   than 6 lines (T2 dot grid, pictures) or a shift over 5 % of the page.
+   Measured 2026-12-03 on five T3/T4 scans (per page): median bow 1.3-4.6 px -> 0.6-1.2 px, tilt spread
+   0.9-2.0° -> 0.15-0.75° (one page 1.0°), margin lean up to 1.5° -> 0.0°; the T4 page that came out turned 1.3°
+   is level. Magazine: straighter, no tearing (an earlier whole-width version tore where columns met). ~1 s per scan.
+   Left: a band near T4's outer edge is slightly magnified (letters a few % larger), and line lengths vary ±1.5 %
+   between rows: scale errors from the height field that level lines cannot show. Justified text (both margins)
+   or the T2 grid could measure them.
 
 **Warning** (since the red print is left out): the longest stretch of a line on the page where the laser was not seen
 (interpolated), as a share of the line; from 30 % the app warns "move the book up or down a little and scan again".
@@ -90,6 +106,9 @@ edits are kept when the page count stays the same). CLI: `aura process --mode ra
 `--no-deskew`.
 
 ## Open
+- Manual cues: let the user draw lines that should be straight (pages without text: grids, tables, pictures) and
+  feed them into the same fit as the text lines.
+- Local scale errors near the page's outer edge (see step 9); per-line laser gain from T2 on a book.
 - Verify the 4:3 preview mapping and the laser frame pick in the app (first scan with the new build).
 - The CZUR still protocol (0x17 still size, 0x0b/0x0d) is still unused: stills come from the largest AVFoundation format.
 - Laser data selector 0x18 (`aura watch` showed it changing during streaming): unknown; the camera-based method works.
