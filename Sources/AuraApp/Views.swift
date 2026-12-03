@@ -84,7 +84,7 @@ struct Sidebar: View {
                         if let name = model.cameraName {
                             Text("\(name): \(model.formatText)").font(.caption).foregroundStyle(.secondary)
                         }
-                        Text("Foot pedal: not yet supported").font(.caption).foregroundStyle(.secondary)
+                        Text(model.pedalPresses == 0 ? "Foot pedal: press to scan" : "Foot pedal: \(model.pedalPresses) press\(model.pedalPresses == 1 ? "" : "es")").font(.caption).foregroundStyle(.secondary)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }

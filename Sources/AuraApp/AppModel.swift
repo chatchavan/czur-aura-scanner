@@ -54,6 +54,10 @@ final class AppModel {
     }()
 
     private var pollTimer: Timer?
+    private var pedalTimer: Timer?
+    private var pedalUnit: AuraExtensionUnit?
+    private var pedalWasDown = false
+    var pedalPresses = 0
     /// Optional camera name to use instead of the Aura (testing with another webcam: --camera C922).
     let cameraOverride: String? = {
         let a = CommandLine.arguments
@@ -64,6 +68,8 @@ final class AppModel {
     var selectedIndex: Int? { pages.firstIndex { $0.id == selection } }
 
     func start() {
+        ScanLog.shared.configure(enabled: true)
+        ScanLog.shared.write("app", "start, captures in \(workDir.path)")
         refreshDevice()
         pollTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refreshDevice() }
@@ -79,6 +85,7 @@ final class AppModel {
         if let cam, session == nil {
             Task { await openCamera(cam) }
         }
+        if !usbConnected { pedalUnit = nil }
         if session == nil {
             status = usbConnected ? "Scanner found on USB, waiting for its camera…"
                 : "Connect the Aura by USB and switch it to scanner mode (short press on the knob)."
@@ -100,10 +107,34 @@ final class AppModel {
             session = s
             cameraName = cam.localizedName
             formatText = s.activeFormat?.description ?? ""
-            status = "Ready."
+            status = "Ready. Press the foot pedal or Space to scan."
+            startPedal()
         } catch {
             status = "Cannot open the camera: \(error)"
         }
+    }
+
+    /// Polls the pedal (XU selector 0x10) 10 times a second; a press starts a scan.
+    private func startPedal() {
+        guard pedalTimer == nil else { return }
+        pedalTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.pollPedal() }
+        }
+    }
+
+    private func pollPedal() {
+        guard usbConnected, session != nil else { return }
+        if pedalUnit == nil, let dev = try? USBDevice() {
+            let unit = (try? UVCConfiguration.parse(dev.configurationDescriptor())).flatMap(AuraExtensionUnit.pickUnit(in:))
+            pedalUnit = AuraExtensionUnit(transport: dev, unit: unit?.unitID ?? 1)
+        }
+        guard let down = try? pedalUnit?.pedalDown() else { pedalUnit = nil; return }
+        if down && !pedalWasDown {
+            pedalPresses += 1
+            ScanLog.shared.write("pedal", "press \(pedalPresses)")
+            if !busy { Task { await scan() } }
+        }
+        pedalWasDown = down
     }
 
     /// Captures a page. Until the CZUR still protocol is verified on the device this takes the largest
@@ -126,8 +157,10 @@ final class AppModel {
             pages.append(page)
             select(page.id)
             status = "Page \(pages.count) captured (\(image.width)x\(image.height))."
+            ScanLog.shared.write("scan", "\(url.path) \(image.width)x\(image.height)")
         } catch {
             status = "Capture failed: \(error)"
+            ScanLog.shared.write("scan", "failed: \(error)")
         }
     }
 

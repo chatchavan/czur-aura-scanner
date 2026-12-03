@@ -11,7 +11,7 @@ struct Aura: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "aura",
         abstract: "Probe and drive a CZUR Aura book scanner (USB 04fc:1101).",
-        subcommands: [Devices.self, Descriptors.self, Formats.self, Probe.self, Get.self, Command.self, Watch.self, Grab.self])
+        subcommands: [Devices.self, Descriptors.self, Formats.self, Probe.self, Get.self, Command.self, Watch.self, Status.self, Release.self, Grab.self])
 }
 
 func printErr(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
@@ -225,6 +225,97 @@ struct Watch: AsyncParsableCommand {
             }
             try await Task.sleep(nanoseconds: UInt64(interval * 1e9))
         }
+    }
+}
+
+struct Status: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        abstract: "Read the UVC status interrupt endpoint and print every event (pedal, knob, still trigger).",
+        discussion: """
+        macOS's camera driver (UVCAssistant) owns the endpoint. --capture detaches the scanner from it (needs sudo; \
+        the camera is gone from AVFoundation until the command ends and gives it back). If the command is killed hard, \
+        run `sudo aura release` or replug the scanner.
+        """)
+    @OptionGroup var device: DeviceOptions
+    @Flag(help: "Detach the scanner from macOS's drivers first (root).") var capture = false
+    @Option(help: "Stop after this many seconds (0 = until Ctrl-C).") var seconds = 0.0
+    @Option(help: "Also append events to this file.") var log: String?
+
+    func run() throws {
+        setvbuf(stdout, nil, _IOLBF, 0)
+        var dev = try device.open()
+        let config = try UVCConfiguration.parse(try dev.configurationDescriptor())
+        let ifc = UInt8(config.videoControlInterface ?? 0)
+        let ep = UInt8(config.statusEndpoint?.address ?? 0x81)
+        if capture {
+            try dev.reenumerate(capture: true)
+            print("Captured; waiting for the scanner to re-enumerate…")
+            dev = try reopen(device)
+            try dev.openAndConfigure()
+        }
+        let captured = dev
+        let release: @Sendable () -> Void = {
+            if capture { try? captured.reenumerate(capture: false); print("Released the scanner to macOS.") }
+        }
+        for sig in [SIGINT, SIGTERM, SIGALRM] {
+            signal(sig, SIG_IGN)
+            let src = DispatchSource.makeSignalSource(signal: sig, queue: .global())
+            src.setEventHandler { release(); Foundation.exit(0) }
+            src.resume()
+            keepAlive.append(src)
+        }
+        if seconds > 0 { alarm(UInt32(seconds)) }
+        let intf: USBInterfaceHandle
+        do { intf = try dev.openInterface(ifc) } catch { release(); throw error }
+        let logURL = log.map { URL(fileURLWithPath: $0) }
+        print(String(format: "Listening on interface %d endpoint 0x%02x. Ctrl-C to stop.", ifc, ep))
+        let fmt = DateFormatter(); fmt.dateFormat = "HH:mm:ss.SSS"
+        while true {
+            do {
+                let b = try intf.read(endpoint: ep, maxLength: 128)
+                let line = "\(fmt.string(from: Date()))  \(hexDump(b))  \(describeStatus(b))"
+                print(line)
+                if let u = logURL { appendLine(line, to: u) }
+            } catch {
+                print("Read failed: \(error)")
+                release()
+                throw ExitCode(1)
+            }
+        }
+    }
+}
+
+nonisolated(unsafe) var keepAlive: [DispatchSourceSignal] = []
+
+func appendLine(_ line: String, to url: URL) {
+    let data = Data((line + "\n").utf8)
+    if let h = try? FileHandle(forWritingTo: url) { h.seekToEndOfFile(); h.write(data); try? h.close() }
+    else { try? data.write(to: url) }
+}
+
+/// Finds the device again after a re-enumeration (up to 10 s).
+func reopen(_ d: DeviceOptions) throws -> USBDevice {
+    var last: Error = ValidationError("device did not come back")
+    for _ in 0..<50 {
+        Thread.sleep(forTimeInterval: 0.2)
+        do { return try d.open() } catch { last = error }
+    }
+    throw last
+}
+
+struct Release: ParsableCommand {
+    static let configuration = CommandConfiguration(abstract: "Give a captured scanner back to macOS's drivers (sudo).")
+    @OptionGroup var device: DeviceOptions
+    func run() throws { try device.open().reenumerate(capture: false); print("Released.") }
+}
+
+/// UVC 1.1 section 2.4.2.2: status packet. Type 1 = VideoControl, 2 = VideoStreaming (event 0 = button press).
+func describeStatus(_ b: [UInt8]) -> String {
+    guard b.count >= 3 else { return "" }
+    switch b[0] & 0x0f {
+    case 1: return "VideoControl: entity \(b[1]) event \(b[2])" + (b.count > 3 ? " selector \(b[3])" : "")
+    case 2: return "VideoStreaming: interface \(b[1]) event \(b[2])" + (b[2] == 0 && b.count > 3 ? (b[3] == 1 ? " BUTTON PRESSED" : " button released") : "")
+    default: return "type \(b[0])"
     }
 }
 

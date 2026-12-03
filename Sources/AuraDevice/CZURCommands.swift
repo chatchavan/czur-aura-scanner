@@ -6,8 +6,9 @@ public enum CZURSelector: UInt8, Sendable, CaseIterable {
     case status = 0x0a            // GET 4: status word; SET 5: take photo
     case readAfterAck = 0x0b      // GET 256
     case validate = 0x0d          // SET 5: ack after a still arrived
-    case hardTrigger = 0x0e       // GET/SET 21: hardware trigger (pedal?) settings
+    case serial = 0x0e            // SET 21 query 7a ff 00 10 a7 + 0f..., GET 21: 7a 30 00 10 a7 + 16-char serial
     case deviceType = 0x0f        // SET 5/6 + GET 256: device type, exposure switch
+    case pedal = 0x10             // GET 4: 7a 10 01 a7 while the foot pedal is down (only while streaming)
     case imageQuality = 0x12      // GET/SET 5
     case firmware13 = 0x13        // firmware upgrade: never send
     case firmware14 = 0x14        // firmware upgrade: never send
@@ -122,5 +123,11 @@ public final class AuraExtensionUnit {
     }
 
     /// The 4-byte status word (selector 0x0a), or nil when the device stalls the request.
+    /// True while the foot pedal is held down (verified on the Aura 2026-12-03; updates only while the camera streams).
+    public func pedalDown() throws -> Bool {
+        let b = try read(selector: CZURSelector.pedal.rawValue, length: 4)
+        return b.count >= 3 && b[0] == 0x7a && b[2] != 0
+    }
+
     public func status() throws -> [UInt8] { try read(selector: CZURSelector.status.rawValue, length: 4) }
 }

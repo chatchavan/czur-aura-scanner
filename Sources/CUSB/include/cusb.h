@@ -32,6 +32,24 @@ int32_t cusb_control(cusb_device *dev, uint8_t bm_request_type, uint8_t b_reques
 /// Tries USBDeviceOpen (exclusive) and closes again right away. Returns the IOReturn; for diagnostics only.
 int32_t cusb_try_open_exclusive(cusb_device *dev);
 
+/// Captures the device from its kernel / DriverKit drivers (capture=1) or gives it back (capture=0) via
+/// USBDeviceReEnumerate. Capture needs root (or the com.apple.vm.device-access entitlement); the device re-enumerates.
+int32_t cusb_reenumerate_capture(cusb_device *dev, int capture);
+
+/// USBDeviceOpenSeize, then sets configuration 1 when the device is unconfigured.
+int32_t cusb_open_device_configure(cusb_device *dev);
+
+typedef struct cusb_interface cusb_interface;
+
+/// Opens interface `number` of the device for pipe I/O (USBInterfaceOpen; seize = USBInterfaceOpenSeize).
+/// Returns NULL and sets *err (e.g. kIOReturnExclusiveAccess when the camera driver holds it).
+cusb_interface *cusb_open_interface(cusb_device *dev, uint8_t number, int seize, int32_t *err);
+void cusb_close_interface(cusb_interface *i);
+
+/// Reads from the IN pipe with endpoint address `ep` (e.g. 0x81). Returns an IOReturn; *len in = buffer size, out = bytes.
+/// timeout_ms 0 = wait forever (interrupt pipes only accept timeouts on bulk; for interrupt the call waits).
+int32_t cusb_read_pipe(cusb_interface *i, uint8_t ep, void *buf, uint32_t *len, uint32_t timeout_ms);
+
 /// Text for an IOReturn (static string).
 const char *cusb_error_string(int32_t err);
 

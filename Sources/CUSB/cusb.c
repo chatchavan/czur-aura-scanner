@@ -138,6 +138,82 @@ int32_t cusb_try_open_exclusive(cusb_device *dev) {
     return rc;
 }
 
+int32_t cusb_reenumerate_capture(cusb_device *dev, int capture) {
+    return (*dev->intf)->USBDeviceReEnumerate(dev->intf, capture ? kUSBReEnumerateCaptureDeviceMask
+                                                                : kUSBReEnumerateReleaseDeviceMask);
+}
+
+int32_t cusb_open_device_configure(cusb_device *dev) {
+    IOReturn rc = dev->opened ? 0 : (*dev->intf)->USBDeviceOpenSeize(dev->intf);
+    if (rc) return rc;
+    dev->opened = 1;
+    UInt8 cfg = 0;
+    (*dev->intf)->GetConfiguration(dev->intf, &cfg);
+    if (cfg == 0) rc = (*dev->intf)->SetConfiguration(dev->intf, 1);
+    return rc;
+}
+
+struct cusb_interface {
+    IOUSBInterfaceInterface300 **intf;
+};
+
+cusb_interface *cusb_open_interface(cusb_device *dev, uint8_t number, int seize, int32_t *err) {
+    IOUSBFindInterfaceRequest req = {kIOUSBFindInterfaceDontCare, kIOUSBFindInterfaceDontCare,
+                                     kIOUSBFindInterfaceDontCare, kIOUSBFindInterfaceDontCare};
+    io_iterator_t it = 0;
+    *err = (*dev->intf)->CreateInterfaceIterator(dev->intf, &req, &it);
+    if (*err) return NULL;
+    io_service_t s;
+    cusb_interface *result = NULL;
+    *err = kIOReturnNotFound;
+    while (!result && (s = IOIteratorNext(it))) {
+        IOCFPlugInInterface **plugin = NULL;
+        SInt32 score = 0;
+        kern_return_t kr = IOCreatePlugInInterfaceForService(s, kIOUSBInterfaceUserClientTypeID, kIOCFPlugInInterfaceID,
+                                                             &plugin, &score);
+        IOObjectRelease(s);
+        if (kr || !plugin) continue;
+        IOUSBInterfaceInterface300 **intf = NULL;
+        (*plugin)->QueryInterface(plugin, CFUUIDGetUUIDBytes(kIOUSBInterfaceInterfaceID300), (LPVOID *)&intf);
+        IODestroyPlugInInterface(plugin);
+        if (!intf) continue;
+        UInt8 n = 0;
+        (*intf)->GetInterfaceNumber(intf, &n);
+        if (n != number) { (*intf)->Release(intf); continue; }
+        IOReturn rc = seize ? (*intf)->USBInterfaceOpenSeize(intf) : (*intf)->USBInterfaceOpen(intf);
+        if (rc) { *err = rc; (*intf)->Release(intf); break; }
+        result = calloc(1, sizeof(*result));
+        result->intf = intf;
+        *err = 0;
+    }
+    IOObjectRelease(it);
+    return result;
+}
+
+void cusb_close_interface(cusb_interface *i) {
+    if (!i) return;
+    (*i->intf)->USBInterfaceClose(i->intf);
+    (*i->intf)->Release(i->intf);
+    free(i);
+}
+
+int32_t cusb_read_pipe(cusb_interface *i, uint8_t ep, void *buf, uint32_t *len, uint32_t timeout_ms) {
+    UInt8 count = 0;
+    (*i->intf)->GetNumEndpoints(i->intf, &count);
+    for (UInt8 p = 1; p <= count; p++) {
+        UInt8 dir, num, type, interval;
+        UInt16 maxp;
+        if ((*i->intf)->GetPipeProperties(i->intf, p, &dir, &num, &type, &maxp, &interval)) continue;
+        if ((uint8_t)((dir == kUSBIn ? 0x80 : 0) | num) != ep) continue;
+        UInt32 n = *len;
+        IOReturn rc = (type == kUSBBulk && timeout_ms) ? (*i->intf)->ReadPipeTO(i->intf, p, buf, &n, timeout_ms, timeout_ms)
+                                                       : (*i->intf)->ReadPipe(i->intf, p, buf, &n);
+        *len = n;
+        return rc;
+    }
+    return kIOReturnNotFound;
+}
+
 const char *cusb_error_string(int32_t err) {
     switch (err) {
     case 0: return "success";

@@ -1,0 +1,23 @@
+Polling ["0x0a", "0x0e", "0x0f", "0x12", "0x03", "0x10", "0x11", "0x1e"] every 0.05 s. Ctrl-C to stop.
+07:33:35.107  0x0a: 7a 10 a9 00 a7
+07:33:35.122  0x0e: 7a 30 00 10 a7 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+07:33:35.123  0x0f: ff ff 00 10 a7 43
+07:33:35.123  0x12: ff ff 00 10 a7 43
+07:33:35.124  0x03: 7a 00 a7
+07:33:35.124  0x10: 7a 10 00 a7
+07:33:35.125  0x11: 7a 20 00 a7
+07:33:35.125  0x1e: 7a 10 a8 a7
+07:34:44.896  0x0e: error Control request type 0xa1 req 0x81 value 0x0e00 index 0x0100: not responding (0xe00002ed)
+07:34:44.897  0x0f: error Control request type 0xa1 req 0x81 value 0x0f00 index 0x0100: (iokit/common) not ready (0xe00002d8)
+07:34:44.897  0x12: error Control request type 0xa1 req 0x81 value 0x1200 index 0x0100: (iokit/common) not ready (0xe00002d8)
+07:34:44.899  0x03: error Control request type 0xa1 req 0x81 value 0x0300 index 0x0100: (iokit/common) not ready (0xe00002d8)
+07:34:44.899  0x10: error Control request type 0xa1 req 0x81 value 0x1000 index 0x0100: (iokit/common) device not attached (0xe00002d9)
+07:34:44.900  0x11: error Control request type 0xa1 req 0x81 value 0x1100 index 0x0100: (iokit/common) device not attached (0xe00002d9)
+07:34:44.900  0x1e: error Control request type 0xa1 req 0x81 value 0x1e00 index 0x0100: no device (0xe00002c0)
+07:34:44.955  0x0a: error Control request type 0xa1 req 0x81 value 0x0a00 index 0x0100: no device (0xe00002c0)
+07:34:44.955  0x0e: error Control request type 0xa1 req 0x81 value 0x0e00 index 0x0100: no device (0xe00002c0)
+07:34:44.955  0x0f: error Control request type 0xa1 req 0x81 value 0x0f00 index 0x0100: no device (0xe00002c0)
+07:34:44.955  0x12: error Control request type 0xa1 req 0x81 value 0x1200 index 0x0100: no device (0xe00002c0)
+07:34:44.955  0x03: error Control request type 0xa1 req 0x81 value 0x0300 index 0x0100: no device (0xe00002c0)
+07:34:44.955  0x10: error Control request type 0xa1 req 0x81 value 0x1000 index 0x0100: no device (0xe00002c0)
+07:34:44.955  0x11: error Control request type 0xa1 req 0x81 value 0x1100 index 0x0100: no device (0xe00002c0)

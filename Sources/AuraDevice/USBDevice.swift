@@ -32,7 +32,7 @@ public protocol ControlTransport: AnyObject {
     func control(requestType: UInt8, request: UInt8, value: UInt16, index: UInt16, data: inout [UInt8], timeoutMs: UInt32) throws -> Int
 }
 
-public final class USBDevice: ControlTransport {
+public final class USBDevice: ControlTransport, @unchecked Sendable {
     private let handle: OpaquePointer
     public let info: USBDeviceInfo
 
@@ -77,6 +77,26 @@ public final class USBDevice: ControlTransport {
     /// Diagnostics: whether this process could open the device exclusively (it normally cannot while the
     /// camera driver owns it, and does not need to for control requests).
     public func tryOpenExclusive() -> Int32 { cusb_try_open_exclusive(handle) }
+
+    /// Detach (capture=true) or return (false) the device from macOS's camera/audio drivers. Needs root.
+    public func reenumerate(capture: Bool) throws {
+        let rc = cusb_reenumerate_capture(handle, capture ? 1 : 0)
+        if rc != 0 { throw USBError(code: rc, context: capture ? "capture device" : "release device") }
+    }
+
+    public func openAndConfigure() throws {
+        let rc = cusb_open_device_configure(handle)
+        if rc != 0 { throw USBError(code: rc, context: "open device") }
+    }
+
+    /// Opens one interface for pipe reads (e.g. the UVC status interrupt endpoint 0x81 on the VideoControl interface).
+    public func openInterface(_ number: UInt8, seize: Bool = false) throws -> USBInterfaceHandle {
+        var err: Int32 = 0
+        guard let h = cusb_open_interface(handle, number, seize ? 1 : 0, &err) else {
+            throw USBError(code: err, context: "open interface \(number)")
+        }
+        return USBInterfaceHandle(handle: h, device: self)
+    }
 }
 
 // MARK: - Standard and UVC requests
@@ -110,5 +130,22 @@ extension ControlTransport {
         var buf = data
         _ = try control(requestType: 0x21, request: UVCRequest.setCur.rawValue, value: UInt16(selector) << 8,
                         index: UInt16(unit) << 8 | UInt16(interface), data: &buf, timeoutMs: 2000)
+    }
+}
+
+/// An opened USB interface. Reads block until data arrives (interrupt pipes have no timeout).
+public final class USBInterfaceHandle: @unchecked Sendable {
+    private let handle: OpaquePointer
+    private let device: USBDevice   // keeps the device plug-in alive
+
+    init(handle: OpaquePointer, device: USBDevice) { self.handle = handle; self.device = device }
+    deinit { cusb_close_interface(handle) }
+
+    public func read(endpoint: UInt8, maxLength: Int = 64, timeoutMs: UInt32 = 0) throws -> [UInt8] {
+        var buf = [UInt8](repeating: 0, count: maxLength)
+        var n = UInt32(maxLength)
+        let rc = buf.withUnsafeMutableBytes { cusb_read_pipe(handle, endpoint, $0.baseAddress, &n, timeoutMs) }
+        if rc != 0 { throw USBError(code: rc, context: String(format: "read endpoint 0x%02x", endpoint)) }
+        return Array(buf.prefix(Int(n)))
     }
 }
