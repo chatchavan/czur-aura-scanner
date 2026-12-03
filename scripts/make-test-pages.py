@@ -350,6 +350,61 @@ def t7_color(doc, targets):
     targets["T7"] = t
 
 
+def t8_a3_full_field(doc, targets):
+    """A3 landscape: the whole scan area. Dot grid 10 mm, 3x3 Siemens stars, OCR text at three places, gray ramp in
+    the centre, rulers, and 100 mm check lines in both directions (printers can scale x and y differently)."""
+    W, H = 420, 297
+    page = doc.new_page(width=mm(W), height=mm(H))
+    t = {}
+    common(page, t, "T8", "A3 full field: distortion, focus and light to the edges", W, H)
+    # Second check line, vertical, at the right edge.
+    vx, vy = W - 14, (H - 100) / 2
+    line(page, vx, vy, vx, vy + 100, 0.35)
+    line(page, vx - 2, vy, vx + 2, vy, 0.35)
+    line(page, vx - 2, vy + 100, vx + 2, vy + 100, 0.35)
+    text(page, vx - 9, vy - 2, "100 mm", 5.5)
+    t["check_line_v_mm"] = {"x": vx, "y_from": vy, "y_to": vy + 100}
+    # Second QR code bottom left: two codes give position and orientation of the sheet.
+    t["qr_bottom_left"] = qr(page, 22, H - 40, 18, f"AURA-T8-{VERSION}-BL")
+    t["ruler_h"] = ruler_h(page, 30, 40, 330)
+    t["ruler_v"] = ruler_v(page, 14, 50, 200)
+
+    keep_out = []   # rectangles (x0, y0, x1, y1) without dots
+    stars = []
+    for cy in (78, 150, 232):
+        for cx in (65, 210, 355):
+            stars.append(siemens_star(page, cx, cy, 14))
+            keep_out.append((cx - 17, cy - 17, cx + 17, cy + 17))
+    t["siemens_stars"] = stars
+
+    blocks = []
+    for (x, y, w) in ((92, 102, 92), (237, 102, 92), (125, 196, 170)):
+        rect(page, x - 2, y - 6, w + 4, 30, fill=(1, 1, 1), color=None)
+        placed, yend = text_lines(page, x, y, [TEXT_EN[0], TEXT_DE[0], TEXT_EN[2]], 8, 5.0, w)
+        blocks += placed
+        keep_out.append((x - 3, y - 7, x + w + 3, yend))
+    t["text_lines"] = blocks
+
+    t["gray_ramp"] = gray_ramp(page, 155, 172, 11, 10, 8)
+    keep_out.append((153, 168, 267, 186))
+    keep_out.append((W - 48, 10, W - 10, 38))      # QR top right
+    keep_out.append((20, H - 42, 42, H - 20))      # QR bottom left
+
+    x0, y0, x1, y1, pitch = 30, 50, 390, 270, 10
+    dots = []
+    for i in range(int((x1 - x0) / pitch) + 1):
+        for j in range(int((y1 - y0) / pitch) + 1):
+            x, y = x0 + i * pitch, y0 + j * pitch
+            if any(a <= x <= c and b <= y <= d for (a, b, c, d) in keep_out):
+                continue
+            big = (x - x0) % 50 == 0 and (y - y0) % 50 == 0
+            page.draw_circle((mm(x), mm(y)), mm(0.9 if big else 0.5), color=None, fill=BLACK)
+            dots.append([x, y])
+    t["dot_grid"] = {"x0": x0, "y0": y0, "pitch": pitch, "big_every_mm": 50, "small_r": 0.5, "big_r": 0.9,
+                     "dots": dots, "note": "dots inside star, text, ramp and QR areas are left out"}
+    targets["T8"] = t
+
+
 def main():
     os.makedirs(OUT, exist_ok=True)
     doc = pymupdf.open()
@@ -365,9 +420,16 @@ def main():
     pdf = os.path.join(OUT, "aura-test-pages.pdf")
     doc.set_metadata({"title": "Aura test pages " + VERSION, "creator": "scripts/make-test-pages.py"})
     doc.save(pdf, garbage=3, deflate=True)
+    print(f"Wrote {pdf} ({doc.page_count} pages)")
+    a3 = pymupdf.open()
+    t8_a3_full_field(a3, targets)
+    pdf3 = os.path.join(OUT, "aura-test-page-A3.pdf")
+    a3.set_metadata({"title": "Aura test page A3 " + VERSION, "creator": "scripts/make-test-pages.py"})
+    a3.save(pdf3, garbage=3, deflate=True)
+    print(f"Wrote {pdf3} (A3 landscape)")
     with open(os.path.join(OUT, "targets.json"), "w") as f:
         json.dump(targets, f, indent=1, ensure_ascii=False)
-    print(f"Wrote {pdf} ({doc.page_count} pages) and {OUT}/targets.json")
+    print(f"Wrote {OUT}/targets.json")
 
 
 if __name__ == "__main__":
