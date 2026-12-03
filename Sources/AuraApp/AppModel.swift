@@ -34,7 +34,7 @@ final class AppModel {
     var session: CameraSession?
 
     // Work
-    var mode: ScanMode = .book
+    var mode: ScanMode = .book { didSet { firstShot = nil } }
     var pages: [ScannedPage] = []
     var selection: ScannedPage.ID?
     var status = "Looking for the scanner…"
@@ -59,6 +59,11 @@ final class AppModel {
     private var pedalWasDown = false
     var pedalPresses = 0
     var removeFingers = true
+    /// Two shots per page with the fingers moved in between: the second fills in what fingers cover in the first.
+    var twoShots = false { didSet { if !twoShots { firstShot = nil } } }
+    /// First shot of a two-shot page, waiting for the second.
+    private(set) var firstShot: (n: Int, image: CGImage, laser: CGImage?, clean: CGImage?)?
+    var waitingForSecondShot: Bool { firstShot != nil }
     private var captureCount = 0
     /// Optional camera name to use instead of the Aura (testing with another webcam: --camera C922).
     let cameraOverride: String? = {
@@ -153,13 +158,14 @@ final class AppModel {
         guard let s = session, !busy else { return }
         busy = true
         defer { busy = false }
-        captureCount += 1
-        let n = captureCount
+        let second = twoShots ? firstShot : nil
+        if second == nil { captureCount += 1 }
+        let n = second?.n ?? captureCount
         let mode = self.mode
         status = "Capturing…"
         do {
             var laserFrame: CGImage?, cleanFrame: CGImage?
-            if mode == .book {
+            if mode == .book && second == nil {
                 if trigger == .button, usbConnected { try? extensionUnit()?.send(.takePhoto) }   // lights the laser
                 var frames: [CGImage] = []
                 let t0 = Date()
@@ -180,17 +186,27 @@ final class AppModel {
             for _ in 0..<3 { _ = try await s.grab() }   // let exposure settle after the switch
             let image = try await s.grab()
             if let p = previewSize { try? s.select(preferred: (p.0, p.1)) }
-            let url = workDir.appendingPathComponent(String(format: "capture-%03d.png", n))
+            let url = workDir.appendingPathComponent(String(format: second == nil ? "capture-%03d.png" : "capture-%03d-b.png", n))
             try PageEditor.write(image, to: url)
             ScanLog.shared.write("scan", "\(url.path) \(image.width)x\(image.height)")
+            if twoShots && second == nil {
+                firstShot = (n, image, laserFrame, cleanFrame)
+                status = "Shot 1 of 2 taken. Move your fingers to other places on the page, then scan again."
+                return
+            }
+            firstShot = nil
+            // two shots: the first one is the main picture (its laser frame), the second fills in the fingers
+            let mainImage = second?.image ?? image, secondImage: CGImage? = second == nil ? nil : image
+            if let f = second { laserFrame = f.laser; cleanFrame = f.clean }
             status = "Processing…"
             var opts = ScanProcessor.Options()
             opts.removeFingers = removeFingers
-            opts.dpi = AuraModel.dpi(forImageWidth: image.width)
+            opts.dpi = AuraModel.dpi(forImageWidth: mainImage.width)
             let pm: ScanProcessor.Mode = mode == .book ? .book : .flat
             let lf = laserFrame, cf = cleanFrame
             let out = try await Task.detached {
-                try ScanProcessor.process(still: image, laserFrame: lf, cleanFrame: cf, mode: pm, options: opts)
+                try ScanProcessor.process(still: mainImage, secondStill: secondImage, laserFrame: lf, cleanFrame: cf,
+                                          mode: pm, options: opts)
             }.value
             var added = 0
             for (k, bmp) in out.pages.enumerated() {

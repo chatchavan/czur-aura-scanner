@@ -20,10 +20,23 @@ public enum ScanProcessor {
         public var notes: [String]
     }
 
-    public static func process(still: CGImage, laserFrame: CGImage?, cleanFrame: CGImage? = nil, mode: Mode,
-                               options o: Options = Options()) throws -> Output {
-        let bmp = try Bitmap(cgImage: still)
+    /// `secondStill`: the same page with the fingers moved (two-shot finger removal); its pixels replace the
+    /// fingers of `still` before anything else.
+    public static func process(still: CGImage, secondStill: CGImage? = nil, laserFrame: CGImage?, cleanFrame: CGImage? = nil,
+                               mode: Mode, options o: Options = Options()) throws -> Output {
+        var bmp = try Bitmap(cgImage: still)
+        var still = still
         var notes: [String] = []
+        if let s2 = secondStill {
+            if let m = FingerMerge.merge(primary: bmp, secondary: try Bitmap(cgImage: s2)) {
+                bmp = m.image
+                if let img = bmp.cgImage() { still = img }
+                notes.append(m.remaining > 0 ? "fingers filled from the second shot (some covered in both)"
+                                             : "fingers filled from the second shot")
+            } else {
+                notes.append("second shot could not be aligned: not used")
+            }
+        }
         var pages: [Bitmap]
         switch mode {
         case .book:

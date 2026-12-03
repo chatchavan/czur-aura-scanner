@@ -114,3 +114,41 @@ struct PageProcessingTests {
         #expect(pages.allSatisfy { abs($0.width - 297) < 10 && abs($0.height - 400) < 10 })
     }
 }
+
+struct FingerMergeTests {
+    /// Page with dark text-like blocks on a black mat, shifted by (dx, dy), with a skin-coloured finger at `fingerY`.
+    static func shot(dx: Int, dy: Int, fingerY: Int?, w: Int = 900, h: Int = 700) -> Bitmap {
+        var px = [UInt8](repeating: 15, count: w * h * 4)
+        for y in 0..<h { for x in 0..<w {
+            let u = x - dx, v = y - dy   // page coordinates
+            guard u >= 150, u < 750, v >= 60, v < 640 else { continue }
+            // deterministic "text": blocks on a grid
+            let ink = (v % 24 < 9) && ((u / 7 * 31 + v / 24 * 17) % 5 != 0) && u > 190 && u < 710
+            let i = (y * w + x) * 4
+            let c: UInt8 = ink ? 40 : 235
+            px[i] = c; px[i + 1] = c; px[i + 2] = c
+        } }
+        if let fy = fingerY {
+            for y in (fy - 30)..<(fy + 30) { for x in 0..<260 where Double((x - 60) * (x - 60)) / 40000 + Double((y - fy) * (y - fy)) / 900 < 1 {
+                let i = (y * w + x) * 4; px[i] = 205; px[i + 1] = 150; px[i + 2] = 120
+            } }
+        }
+        return Bitmap(width: w, height: h, pixels: px)
+    }
+
+    @Test func secondShotFillsTheFinger() throws {
+        let a = Self.shot(dx: 0, dy: 0, fingerY: 250)
+        let b = Self.shot(dx: 5, dy: 3, fingerY: 480)
+        let clean = Self.shot(dx: 0, dy: 0, fingerY: nil)
+        let r = try #require(FingerMerge.merge(primary: a, secondary: b))
+        #expect(r.replaced > 3000)
+        // under the finger the result matches the clean page
+        var diff = 0, n = 0
+        for y in 230..<270 { for x in 160..<240 {
+            diff += abs(r.image.luma(at: (y * 900 + x) * 4) - clean.luma(at: (y * 900 + x) * 4)); n += 1
+        } }
+        #expect(Double(diff) / Double(n) < 20, "mean diff \(Double(diff) / Double(n))")
+        // the second shot's finger did not come in
+        #expect(r.image.luma(at: (480 * 900 + 200) * 4) == a.luma(at: (480 * 900 + 200) * 4))
+    }
+}

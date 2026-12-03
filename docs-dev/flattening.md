@@ -39,6 +39,13 @@ and the T2 dot grid come out straight; red printing (a magazine illustration) ca
 - Fingers: skin or yellow-cot colours, components that touch the outer 3 % of the page (cots: 10 %), not rectangular
   (printed colour patches are kept: T7), filled from the page edge with the row's paper colour. T6 bare fingers and
   cots are removed; a finger over text loses that text (no inpainting of content).
+- Two shots (`FingerMerge.swift`, app toggle "Two shots per page", `aura process --second`): the page is scanned
+  again with the fingers elsewhere. The second still is aligned to the first with Vision's homographic registration
+  (hands blacked out; the matrix convention is picked by the smallest difference), and the first shot's finger mask
+  (skin/cot colours, row and column spans filled so the cot's black-and-white pattern counts too, dilated w/150) is
+  filled from the second shot where that one has no finger, with a feathered edge and a brightness gain. Spots
+  covered in both shots go to the single-shot fill. Book mode uses the first shot's laser frame. On T6 (scans 17 + 18,
+  bare fingers vs cots) the text under the lower fingers comes back unchanged; no ghosting (~2 s per page).
 
 ## Open
 - Verify the 4:3 preview mapping and the laser frame pick in the app (first scan with the new build).

@@ -324,6 +324,7 @@ struct Process: ParsableCommand {
         abstract: "Process a capture into pages: book (laser flattening, split, fingers) or flat (sheet, perspective).")
     @Option(help: "book or flat.") var mode = "book"
     @Option(help: "Full-resolution still (PNG/JPEG).") var still: String
+    @Option(help: "Same page with the fingers moved (two-shot finger removal).") var second: String?
     @Option(help: "Preview frame with the laser lines (book mode).") var laser: String?
     @Option(help: "Preview frame of the same scene without the laser (page area).") var clean: String?
     @Option(help: "Output folder.") var out = "."
@@ -336,7 +337,7 @@ struct Process: ParsableCommand {
         var o = ScanProcessor.Options()
         o.removeFingers = !keepFingers
         let t0 = Date()
-        let r = try ScanProcessor.process(still: try load(still), laserFrame: try laser.map(load),
+        let r = try ScanProcessor.process(still: try load(still), secondStill: try second.map(load), laserFrame: try laser.map(load),
                                           cleanFrame: try clean.map(load), mode: m, options: o)
         let dir = URL(fileURLWithPath: out)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

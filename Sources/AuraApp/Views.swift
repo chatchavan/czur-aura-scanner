@@ -111,6 +111,11 @@ struct Sidebar: View {
                         .keyboardShortcut(.space, modifiers: [])
                         .disabled(model.session == nil || model.busy)
                         Toggle("Remove fingers", isOn: $model.removeFingers)
+                        Toggle("Two shots per page (move fingers)", isOn: $model.twoShots)
+                            .help("Scan each page twice with your fingers in different places; the second shot fills in what the fingers cover.")
+                        if model.waitingForSecondShot {
+                            Text("Move your fingers, then scan again for shot 2.").font(.caption).foregroundStyle(.orange)
+                        }
                         Toggle("Show live picture", isOn: $showLive)
                     }
                 }
