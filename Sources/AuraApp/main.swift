@@ -1,0 +1,31 @@
+import AppKit
+import AuraCore
+import SwiftUI
+
+struct AuraScannerApp: App {
+    @State private var model = AppModel()
+
+    var body: some Scene {
+        Window("Aura Scanner", id: "main") {
+            ContentView(model: model)
+                .task { model.start() }
+        }
+        .commands {
+            CommandGroup(replacing: .newItem) {}
+        }
+    }
+}
+
+// Test mode without camera permission or a scanner:
+//   AuraScanner --snapshot <dir> [--sample <folder of page images>]
+// renders the window (empty, and with the sample pages loaded) to PNG files and exits.
+let args = CommandLine.arguments
+if let i = args.firstIndex(of: "--snapshot"), i + 1 < args.count {
+    let dir = URL(fileURLWithPath: args[i + 1])
+    let sample = args.firstIndex(of: "--sample").flatMap { $0 + 1 < args.count ? URL(fileURLWithPath: args[$0 + 1]) : nil }
+    MainActor.assumeIsolated {
+        Snapshot.run(to: dir, sample: sample)
+    }
+    exit(0)
+}
+AuraScannerApp.main()

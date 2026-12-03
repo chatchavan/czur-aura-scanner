@@ -1,0 +1,261 @@
+import ArgumentParser
+import AuraCore
+import AuraDevice
+import CoreGraphics
+import Foundation
+import ImageIO
+import UniformTypeIdentifiers
+
+@main
+struct Aura: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "aura",
+        abstract: "Probe and drive a CZUR Aura book scanner (USB 04fc:1101).",
+        subcommands: [Devices.self, Descriptors.self, Formats.self, Probe.self, Get.self, Command.self, Watch.self, Grab.self])
+}
+
+func printErr(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
+
+func parseNumber(_ s: String) throws -> Int {
+    let t = s.lowercased()
+    if t.hasPrefix("0x"), let v = Int(t.dropFirst(2), radix: 16) { return v }
+    if let v = Int(t) { return v }
+    throw ValidationError("Not a number: \(s)")
+}
+
+/// Which USB device to talk to (default: the Aura).
+struct DeviceOptions: ParsableArguments {
+    @Option(help: "USB vendor id (default 0x04fc).") var vid = "0x04fc"
+    @Option(help: "USB product id (default 0x1101).") var pid = "0x1101"
+
+    func open() throws -> USBDevice {
+        try USBDevice(vendorID: UInt16(parseNumber(vid)), productID: UInt16(parseNumber(pid)))
+    }
+}
+
+struct Devices: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(abstract: "List USB devices and cameras; mark the Aura.")
+    @Flag(help: "List every USB device, not only cameras and the Aura.") var all = false
+
+    func run() async throws {
+        let usb = USBDevice.list()
+        let aura = usb.filter { $0.vendorID == AuraIDs.vendorID && $0.productID == AuraIDs.productID }
+        print(aura.isEmpty ? "Aura (04fc:1101): not connected" : "Aura (04fc:1101): connected")
+        print("\nUSB devices:")
+        for d in usb where all || d.vendorID == AuraIDs.vendorID || !d.name.isEmpty {
+            print(String(format: "  %@  location 0x%08x  bcd %04x  %@ %@", d.idString, d.locationID, d.bcdDevice, d.name,
+                         d.serial.isEmpty ? "" : "serial \(d.serial)"))
+        }
+        print("\nCameras (AVFoundation):")
+        for c in Camera.list() { print("  \(c.name)  [\(c.modelID)]\(c.isAura ? "  <- Aura" : "")") }
+    }
+}
+
+struct Descriptors: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(abstract: "Read and decode the USB configuration descriptor (read-only).")
+    @OptionGroup var device: DeviceOptions
+    @Option(help: "Also save the raw bytes to this file.") var save: String?
+    @Option(help: "Decode a saved .bin file instead of reading the device.") var file: String?
+
+    func run() async throws {
+        let bytes: [UInt8]
+        if let file {
+            bytes = [UInt8](try Data(contentsOf: URL(fileURLWithPath: file)))
+        } else {
+            bytes = try device.open().configurationDescriptor()
+        }
+        if let save { try Data(bytes).write(to: URL(fileURLWithPath: save)); print("Saved \(bytes.count) bytes to \(save)") }
+        print(try UVCConfiguration.parse(bytes).report())
+    }
+}
+
+struct Formats: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(abstract: "List the formats AVFoundation offers for a camera.")
+    @Option(help: "Camera name or unique id (default: the Aura).") var camera: String?
+
+    func run() async throws {
+        guard let dev = Camera.find(camera) else { throw ValidationError("Camera not found. Cameras: \(Camera.list().map(\.name))") }
+        print("\(dev.localizedName) [\(dev.modelID)]")
+        for f in Camera.formats(of: dev) { print("  \(f)") }
+    }
+}
+
+struct Get: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        abstract: "A read-only UVC class request (GET_CUR/LEN/INFO/MIN/MAX/DEF) to one unit and selector.")
+    @OptionGroup var device: DeviceOptions
+    @Option(help: "Unit id (default: the CZUR extension unit from the descriptor, else 1).") var unit: String?
+    @Option(help: "Control selector, e.g. 0x0a.") var selector: String
+    @Option(help: "Bytes to read (default: GET_LEN, else 4).") var length: String?
+    @Option(help: "cur, len, info, min, max, def, res.") var request = "cur"
+
+    func run() async throws {
+        let dev = try device.open()
+        let config = try UVCConfiguration.parse(try dev.configurationDescriptor())
+        let vc = config.videoControlInterface ?? 0
+        let u = try unit.map { UInt8(try parseNumber($0)) } ?? AuraExtensionUnit.pickUnit(in: config)?.unitID ?? 1
+        let xu = AuraExtensionUnit(transport: dev, unit: u, interface: vc)
+        let sel = UInt8(try parseNumber(selector))
+        let req: UVCRequest = switch request {
+        case "len": .getLen
+        case "info": .getInfo
+        case "min": .getMin
+        case "max": .getMax
+        case "def": .getDef
+        case "res": .getRes
+        default: .getCur
+        }
+        let n = try length.map(parseNumber) ?? ((try? xu.length(of: sel)) ?? 4)
+        let b = try xu.read(selector: sel, length: n, request: req)
+        print(String(format: "unit %d selector 0x%02x %@ (%d bytes): ", u, sel, request, b.count) + hexDump(b))
+    }
+}
+
+func hexDump(_ b: [UInt8]) -> String { b.map { String(format: "%02x", $0) }.joined(separator: " ") }
+
+struct Probe: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        abstract: "Read-only survey of the scanner: descriptors, camera formats, every extension-unit selector's INFO/LEN and the "
+            + "current value of the known CZUR read selectors. Writes a folder for docs-dev.")
+    @OptionGroup var device: DeviceOptions
+    @Option(help: "Output folder (default Sample/probe-<date>).") var out: String?
+    @Option(help: "Camera name for the AVFoundation part (default: the Aura).") var camera: String?
+    @Flag(help: "Also test whether the device could be opened exclusively (opens and closes it at once).") var tryExclusive = false
+
+    func run() async throws {
+        let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "")
+        let dir = URL(fileURLWithPath: out ?? "Sample/probe-\(stamp)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        var report = "aura probe \(stamp)\n\n"
+        func say(_ s: String) { print(s); report += s + "\n" }
+
+        let dev = try device.open()
+        say("USB \(dev.info.idString) \"\(dev.info.name)\" location \(String(format: "0x%08x", dev.info.locationID)) bcd \(String(format: "%04x", dev.info.bcdDevice))")
+        if tryExclusive {
+            let exclusive = dev.tryOpenExclusive()
+            say("exclusive open: \(exclusive == 0 ? "possible" : USBError(code: exclusive, context: "refused").description)")
+        }
+        let bytes = try dev.configurationDescriptor()
+        try Data(bytes).write(to: dir.appendingPathComponent("configuration.bin"))
+        let config = try UVCConfiguration.parse(bytes)
+        say("\n" + config.report())
+
+        let vc = config.videoControlInterface ?? 0
+        let czurUnit = dev.info.vendorID == AuraIDs.vendorID ? AuraExtensionUnit.pickUnit(in: config)?.unitID : nil
+        for x in config.extensionUnits {
+            say("extension unit \(x.unitID) \(x.guid):")
+            let xu = AuraExtensionUnit(transport: dev, unit: x.unitID, interface: vc)
+            for sel in x.selectors.map({ UInt8($0) }) {
+                if CZURSelector.isFirmware(sel) { say(String(format: "  0x%02x: firmware selector, skipped", sel)); continue }
+                var line = String(format: "  0x%02x:", sel)
+                if let info = try? xu.read(selector: sel, length: 1, request: .getInfo) { line += " info " + hexDump(info) }
+                else { line += " info -" }
+                let len = try? xu.length(of: sel)
+                line += " len \(len.map(String.init) ?? "-")"
+                // GET_CUR only for selectors CZUR itself reads, with CZUR's lengths; never the laser chunk pipe.
+                let czurReads: [UInt8: Int] = [0x0a: 4, 0x0b: 256, 0x0e: 21, 0x0f: 256, 0x12: 5, 0x17: 256, 0x1a: 255, 0x1b: 1, 0x1d: 64, 0x1f: 256]
+                if x.unitID == czurUnit, let n = czurReads[sel] {
+                    do { line += " cur " + hexDump(try xu.read(selector: sel, length: len ?? n)) }
+                    catch { line += " cur error: \(error)" }
+                }
+                say(line)
+            }
+        }
+
+        say("\nAVFoundation:")
+        if let cam = Camera.find(camera) {
+            say("\(cam.localizedName) [\(cam.modelID)]")
+            for f in Camera.formats(of: cam) { say("  \(f)") }
+        } else {
+            say("  camera not found; cameras: \(Camera.list().map(\.name))")
+        }
+        try report.write(to: dir.appendingPathComponent("report.txt"), atomically: true, encoding: .utf8)
+        print("\nWrote \(dir.path)")
+    }
+}
+
+struct Command: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        abstract: "Send a known CZUR command (\(CZURCommand.allCases.map(\.rawValue).joined(separator: ", "))). Active commands need --yes.")
+    @OptionGroup var device: DeviceOptions
+    @Argument(help: "Command name.") var name: String
+    @Flag(help: "Confirm a command that makes the scanner act (laser, capture).") var yes = false
+
+    func run() async throws {
+        guard let cmd = CZURCommand(rawValue: name) else { throw ValidationError("Unknown command \(name)") }
+        if cmd.isActive && !yes { throw ValidationError("\(name) makes the scanner act: add --yes") }
+        let dev = try device.open()
+        let config = try UVCConfiguration.parse(try dev.configurationDescriptor())
+        let xu = AuraExtensionUnit(transport: dev, unit: AuraExtensionUnit.pickUnit(in: config)?.unitID ?? 1,
+                                   interface: config.videoControlInterface ?? 0)
+        try xu.send(cmd)
+        print("Sent \(name): selector \(String(format: "0x%02x", cmd.selector.rawValue)) \(cmd.frame)")
+    }
+}
+
+struct Watch: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        abstract: "Poll extension-unit selectors and print every change with a time stamp (press the pedal and the knob).")
+    @OptionGroup var device: DeviceOptions
+    @Option(help: "Selectors to poll, comma separated (with length: 0x0a:4).") var selectors = "0x0a:4,0x0e:21,0x1b:1"
+    @Option(help: "Seconds between polls.") var interval = 0.1
+    @Option(help: "Stop after this many seconds (0 = until Ctrl-C).") var seconds = 0.0
+
+    func run() async throws {
+        let dev = try device.open()
+        let config = try UVCConfiguration.parse(try dev.configurationDescriptor())
+        let xu = AuraExtensionUnit(transport: dev, unit: AuraExtensionUnit.pickUnit(in: config)?.unitID ?? 1,
+                                   interface: config.videoControlInterface ?? 0)
+        let list: [(UInt8, Int)] = try selectors.split(separator: ",").map { item in
+            let p = item.split(separator: ":")
+            return (UInt8(try parseNumber(String(p[0]))), p.count > 1 ? try parseNumber(String(p[1])) : 4)
+        }
+        var last: [UInt8: String] = [:]
+        let start = Date()
+        let fmt = DateFormatter(); fmt.dateFormat = "HH:mm:ss.SSS"
+        print("Polling \(list.map { String(format: "0x%02x", $0.0) }) every \(interval) s. Ctrl-C to stop.")
+        while seconds == 0 || Date().timeIntervalSince(start) < seconds {
+            for (sel, n) in list {
+                let v: String
+                do { v = hexDump(try xu.read(selector: sel, length: n)) } catch { v = "error \(error)" }
+                if last[sel] != v {
+                    print("\(fmt.string(from: Date()))  \(String(format: "0x%02x", sel)): \(v)")
+                    last[sel] = v
+                }
+            }
+            try await Task.sleep(nanoseconds: UInt64(interval * 1e9))
+        }
+    }
+}
+
+struct Grab: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(abstract: "Save one frame from the camera (largest format unless --size).")
+    @Option(help: "Camera name or unique id (default: the Aura).") var camera: String?
+    @Option(help: "Format size, e.g. 4320x3240.") var size: String?
+    @Option(help: "Output file (.png or .jpg).") var out = "grab.png"
+    @Option(help: "Frames to skip first (auto exposure settles).") var skip = 10
+
+    func run() async throws {
+        guard await Camera.authorize() else { throw ValidationError("No camera permission (System Settings, Privacy & Security, Camera)") }
+        guard let dev = Camera.find(camera) else { throw ValidationError("Camera not found. Cameras: \(Camera.list().map(\.name))") }
+        let preferred: (width: Int, height: Int)? = try size.map {
+            let p = $0.lowercased().split(separator: "x")
+            guard p.count == 2, let w = Int(p[0]), let h = Int(p[1]) else { throw ValidationError("Size like 4320x3240") }
+            return (w, h)
+        }
+        let s = try CameraSession(device: dev, preferred: preferred)
+        s.start()
+        defer { s.stop() }
+        for _ in 0..<skip { _ = try await s.grab() }
+        let t0 = Date()
+        let img = try await s.grab()
+        let url = URL(fileURLWithPath: out)
+        let type = url.pathExtension.lowercased() == "png" ? UTType.png : UTType.jpeg
+        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil) else {
+            throw ValidationError("Cannot write \(out)")
+        }
+        CGImageDestinationAddImage(dest, img, [kCGImageDestinationLossyCompressionQuality: 0.95] as CFDictionary)
+        guard CGImageDestinationFinalize(dest) else { throw ValidationError("Cannot write \(out)") }
+        print("\(dev.localizedName) \(s.activeFormat?.description ?? ""): \(img.width)x\(img.height) -> \(out) (\(String(format: "%.2f", Date().timeIntervalSince(t0))) s)")
+    }
+}

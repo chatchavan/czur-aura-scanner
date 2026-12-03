@@ -1,0 +1,49 @@
+# CZUR Aura scanner (native macOS app)
+
+Self-contained macOS app for the CZUR Aura overhead book scanner (USB 04fc:1101, UVC camera + vendor extension unit).
+No CZUR software or network needed. Status: skeleton built 2026-12-03 (CLI probe, window app, tests); scanner not yet connected, nothing verified on the device.
+
+## Read first
+- `docs-dev/WP0-research.md`: device facts, the decoded CZUR command set, feasibility, first-session checklist, decisions.
+- `docs-dev/czur-5.5.1-xu-calls.txt` + `scripts/czur-xu-decode.py`: XU calls read from CZUR Scanner 5.5.1's binary.
+- Sister project `~/local_git/SnapScan` (ScanSnap): code is copied from there, not shared (user's decision).
+
+## Rules
+- Never send firmware-upgrade XU commands (selectors 0x13, 0x14, 0x15). Ask the user before the first command that makes
+  the device act (take photo, laser); read-only GET_CUR probes are fine.
+- CZUR Scanner.app may be run as a reference only with networking off; never sign in or enter a serial.
+  Its root helper (`/Library/PrivilegedHelperTools/com.czur.device.helper`) may hold the device: quit CZUR Scanner first.
+- The app makes no network calls. Design docs go in `docs-dev/`. US English UI.
+
+## Layout
+- `Sources/CUSB`: C over IOKit IOUSBLib: list USB devices, endpoint-0 control requests (no exclusive open needed).
+- `Sources/AuraDevice`: `UVCDescriptors` (configuration descriptor parser: units, extension units + GUIDs, formats, still
+  method/sizes, status endpoint), `USBDevice` (+ UVC GET/SET helpers), `CZURCommands` (CZUR XU selectors and 5-byte frames;
+  firmware selectors always refused, unknown writes need opt-in), `Camera` (AVFoundation formats, `CameraSession` preview +
+  frame grab), `AuraModels` (still size -> model, nominal dpi).
+- `Sources/AuraCore`: copied from SnapScan (Bitmap, PDFWriter, TextRecognizer, Orientation, Deskew, PaperWhitener,
+  FileNamePattern, ScanLog -> `~/Library/Logs/AuraScanner/aura.log`) + `PageEditor` (non-destructive adjustments: turn,
+  straighten, crop, brightness/contrast) and `PageExporter` (PDF with OCR layer, PNGs).
+- `Sources/AuraApp`: SwiftUI window app (`AppModel`, `Views`, `Snapshot`). Raw captures in
+  `~/Library/Application Support/AuraScanner/captures/<run>/`.
+- `Sources/aura`: CLI.
+
+## Commands
+- `swift build`, `swift test --no-parallel` (33 tests, no hardware). After a build look for `error` in the output.
+- App: double-click `Ω build Aura Scanner.command` or `scripts/build-app.sh run [--camera C922]` -> `build/Aura Scanner.app`
+  (CLI inside at `Contents/Helpers/aura`). `--camera <name>` uses another webcam instead of the Aura.
+- Layout check without camera permission: `"build/Aura Scanner.app/Contents/MacOS/AuraScanner" --snapshot <dir> [--sample <folder of images>]`.
+- CLI (read-only unless stated): `aura devices`, `aura descriptors [--save f.bin | --file f.bin]`, `aura formats`,
+  `aura probe` (writes `Sample/probe-<date>/`), `aura get --selector 0x0a [--unit --length --request cur|len|info|min|max|def]`,
+  `aura watch` (polls XU selectors, prints changes), `aura grab --out x.png [--size WxH]`,
+  `aura command take-photo --yes` (ACTIVE: ask the user first). `--vid/--pid` target another device (C922: 0x046d 0x085c).
+
+## Verified without the Aura (2026-12-03, Logitech C922 as stand-in)
+- Control requests from a normal user process work (GET_DESCRIPTOR, XU GET_INFO/GET_LEN/GET_CUR, processing-unit brightness):
+  no root, no exclusive open, no CZUR helper.
+- AVFoundation lists MJPEG sizes as `420v` formats (decoded); so the Aura's still size should show up in `aura formats`
+  if its MJPEG descriptor offers it.
+- Not verified: anything while the camera is streaming (Claude's shell has no camera permission; `aura grab` fails there):
+  run the app or `aura grab` from Terminal.
+- Swift exclusivity trap: closures capturing an `inout` parameter that another call also mutates crash at runtime
+  ("Simultaneous accesses"): the descriptor parser is a mutating struct instead.
