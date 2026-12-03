@@ -4,3 +4,5 @@ build/
 __pycache__/
 *.pcap
 # Probe output and captures from the scanner are kept in Sample/ (commit what docs-dev refers to)
+# Raw scans (large): see Sample/scans/README.md
+Sample/scans/*/

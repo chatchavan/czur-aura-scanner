@@ -11,7 +11,7 @@ struct Aura: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "aura",
         abstract: "Probe and drive a CZUR Aura book scanner (USB 04fc:1101).",
-        subcommands: [Devices.self, Descriptors.self, Formats.self, Probe.self, Get.self, Command.self, Watch.self, Status.self, Release.self, Grab.self])
+        subcommands: [Devices.self, Descriptors.self, Formats.self, Probe.self, Get.self, Command.self, Watch.self, Status.self, Release.self, Grab.self, Process.self, Laser.self])
 }
 
 func printErr(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
@@ -316,6 +316,65 @@ func describeStatus(_ b: [UInt8]) -> String {
     case 1: return "VideoControl: entity \(b[1]) event \(b[2])" + (b.count > 3 ? " selector \(b[3])" : "")
     case 2: return "VideoStreaming: interface \(b[1]) event \(b[2])" + (b[2] == 0 && b.count > 3 ? (b[3] == 1 ? " BUTTON PRESSED" : " button released") : "")
     default: return "type \(b[0])"
+    }
+}
+
+struct Process: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        abstract: "Process a capture into pages: book (laser flattening, split, fingers) or flat (sheet, perspective).")
+    @Option(help: "book or flat.") var mode = "book"
+    @Option(help: "Full-resolution still (PNG/JPEG).") var still: String
+    @Option(help: "Preview frame with the laser lines (book mode).") var laser: String?
+    @Option(help: "Preview frame of the same scene without the laser (page area).") var clean: String?
+    @Option(help: "Output folder.") var out = "."
+    @Flag(help: "Keep fingers.") var keepFingers = false
+    @Flag(help: "Also write the flattened spread before splitting.") var spread = false
+
+    func run() throws {
+        guard let m = ScanProcessor.Mode(rawValue: mode) else { throw ValidationError("--mode book or flat") }
+        let load = { (p: String) throws -> CGImage in try PageEditor.loadImage(URL(fileURLWithPath: p)) }
+        var o = ScanProcessor.Options()
+        o.removeFingers = !keepFingers
+        let t0 = Date()
+        let r = try ScanProcessor.process(still: try load(still), laserFrame: try laser.map(load),
+                                          cleanFrame: try clean.map(load), mode: m, options: o)
+        let dir = URL(fileURLWithPath: out)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let base = URL(fileURLWithPath: still).deletingPathExtension().lastPathComponent
+        for (i, p) in r.pages.enumerated() {
+            guard let img = p.cgImage() else { continue }
+            let url = dir.appendingPathComponent("\(base)-p\(i + 1).png")
+            try PageEditor.write(img, to: url)
+            print("Wrote \(url.path) (\(p.width)x\(p.height))")
+        }
+        if spread, m == .book, let lf = laser {
+            let flat = BookFlattener.flatten(still: try Bitmap(cgImage: try load(still)), laserFrame: try Bitmap(cgImage: try load(lf)),
+                                             cleanFrame: try clean.map { try Bitmap(cgImage: try load($0)) })
+            if let f = flat, let img = f.image.cgImage() {
+                try PageEditor.write(img, to: dir.appendingPathComponent("\(base)-spread.jpg"))
+                print("Spread gutter x \(f.gutterX.map(String.init) ?? "none")")
+            }
+        }
+        print(r.notes.joined(separator: "; "), String(format: "(%.1f s)", Date().timeIntervalSince(t0)))
+    }
+}
+
+struct Laser: ParsableCommand {
+    static let configuration = CommandConfiguration(abstract: "Find the laser lines in a preview frame and print them.")
+    @Argument(help: "Frame image.") var frame: String
+    func run() throws {
+        let bmp = try Bitmap.load(URL(fileURLWithPath: frame))
+        let segs = LaserLines.segments(bmp)
+        print("\(bmp.width)x\(bmp.height), red pixels \(LaserLines.redPixelCount(bmp)), \(segs.count) segments")
+        for s in segs.sorted(by: { $0.xs[0] < $1.xs[0] }) {
+            print(String(format: "  x %4d-%4d  y %6.1f -> %6.1f", s.xs.first!, s.xs.last!, s.ys.first!, s.ys.last!))
+        }
+        guard let scan = LaserLines.detect(bmp) else { print("no lines"); return }
+        for i in scan.lines.indices {
+            let d = scan.displacement(i)
+            print(String(format: "line %d: baseline y = %.4f x + %.1f, max displacement %.1f px at x %d", i,
+                         scan.baselines[i].slope, scan.baselines[i].intercept, d.max() ?? 0, d.firstIndex(of: d.max() ?? 0) ?? -1))
+        }
     }
 }
 

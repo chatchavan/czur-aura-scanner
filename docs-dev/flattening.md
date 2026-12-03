@@ -1,0 +1,47 @@
+# Book flattening, page split, finger removal (2026-12-03)
+
+Measured on the Aura with the printed test pages (`Sample/targets/`); raw data in `Sample/scans/` (not in git).
+
+## Device facts (verified 2026-12-03)
+- **Pedal**: XU unit 1 selector 0x10 (GET 4 bytes) reads `7a 10 01 a7` while the pedal is down, `7a 10 00 a7`
+  otherwise. It only changed while the camera was streaming (idle polling saw nothing). The take-photo command
+  (`7a 10 a9 00 a7` on 0x0a) raises the same flag for ~0.5 s. The UVC status interrupt endpoint stayed silent
+  (read with `sudo aura status --capture`, which detaches UVCAssistant).
+- **Laser**: three horizontal red lines appear for well under a second when the pedal goes down. In the burst
+  recorded right after the press, only the first preview frame (~0.3 s) showed them; then the stream paused ~0.8 s.
+- Selector 0x0e is the **serial number** query (SET `7a ff 00 10 a7` + 0x0f padding, GET returns `7a 30 00 10 a7`
+  + 16 ASCII chars), not a hardware-trigger setting.
+- **Scale**: 8.92 px/mm on the mat in the 4320x3240 still (226 dpi), equal in x and y, the same at the centre and the
+  corners (flat A4 outlines, scans 1, 5, 6, 9, 19).
+- **Preview**: AVFoundation's session preset replaced the requested 1536x1152 preview by 1920x1080 when the session
+  started; that 1080p frame is a centre crop of the still: still = 2.249 x preview + (8.5, 411). `CameraSession.start`
+  now re-applies the format after `startRunning` (the 4:3 case is assumed to be the full frame: not yet verified).
+- Pressing the knob takes the scanner off USB (mode switch). Turning it changes the lamp.
+
+## Model (`Sources/AuraCore/LaserLines.swift`, `BookFlattener.swift`)
+1. Red segments (relative redness, works on paper and on the black mat), connected components, one sub-pixel y per column.
+2. Baselines: the straight mat parts at both image edges, paired by nearest y. Every other segment belongs to the
+   line whose baseline is the nearest one at or below it (a raised page only moves a line up). Median filter, outliers out.
+3. Height z = displacement / (px per mm) / `laserGain` (0.75), only where the line lies on the page.
+4. Height field: linear in y between the three lines, constant outside, box blur.
+5. Perspective removal with camera height `cameraHeight` (300 mm): q = c + (p - c)(1 - z/H).
+6. Unrolling: u = arc length along each row of (q_x, z); v = q_y. Inverted row by row, then column by column,
+   sampled from the full-resolution still.
+7. Gutter: deepest valley of the height profile between the two page tops; pages cropped to their paper.
+
+`laserGain` and `cameraHeight` were fitted on T3/T4 in a book (grid search: text-line sharpness, crosshair spacing
+176 mm). On the flattened T3 page the top crosshairs measure about 176.7 mm (printed 176.0). Text lines on T3/T4
+and the T2 dot grid come out straight; red printing (a magazine illustration) can confuse the line detection.
+
+## Flat sheets and fingers (`PageProcessing.swift`)
+- Sheet: Otsu mask at 1/4 size with skin and cot colours removed (hands are bright too), largest component, extreme
+  corners, `CIPerspectiveCorrection`. A4 comes out 1873 x 2660 px (expected 1873 x 2649).
+- Fingers: skin or yellow-cot colours, components that touch the outer 3 % of the page (cots: 10 %), not rectangular
+  (printed colour patches are kept: T7), filled from the page edge with the row's paper colour. T6 bare fingers and
+  cots are removed; a finger over text loses that text (no inpainting of content).
+
+## Open
+- Verify the 4:3 preview mapping and the laser frame pick in the app (first scan with the new build).
+- The CZUR still protocol (0x17 still size, 0x0b/0x0d) is still unused: stills come from the largest AVFoundation format.
+- Laser data selector 0x18 (`aura watch` showed it changing during streaming): unknown; the camera-based method works.
+- Refit `laserGain`/`cameraHeight` with more book scans (T2 on a book with a still); per-line gain (B term) if needed.

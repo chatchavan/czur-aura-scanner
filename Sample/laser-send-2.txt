@@ -1,0 +1,2 @@
+07:50:51
+Sent take-photo: selector 0x0a 7a 10 a9 00 a7

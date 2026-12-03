@@ -110,6 +110,7 @@ struct Sidebar: View {
                         .buttonStyle(.borderedProminent)
                         .keyboardShortcut(.space, modifiers: [])
                         .disabled(model.session == nil || model.busy)
+                        Toggle("Remove fingers", isOn: $model.removeFingers)
                         Toggle("Show live picture", isOn: $showLive)
                     }
                 }

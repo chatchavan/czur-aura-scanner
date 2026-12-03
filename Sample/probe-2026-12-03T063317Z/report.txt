@@ -1,0 +1,68 @@
+aura probe 2026-12-03T063317Z
+
+USB 04fc:1101 "QHD CAMERA" location 0x00120000 bcd 0313
+
+UVC 1.00, configuration 622 bytes
+interface 0 alt 0 class 0x0e/0x01 (VideoControl)
+  endpoint 0x81 IN interrupt, max packet 128, interval 9
+interface 1 alt 0 class 0x0e/0x02 (VideoStreaming)
+interface 1 alt 1 class 0x0e/0x02 (VideoStreaming)
+  endpoint 0x82 IN isochronous, max packet 1024, interval 1
+interface 2 alt 0 class 0x01/0x01
+interface 3 alt 0 class 0x01/0x02
+interface 3 alt 1 class 0x01/0x02
+  endpoint 0x83 IN isochronous, max packet 216, interval 4
+unit 10: camera terminal, controls 0a 0a 00
+unit 2: extension unit, 46394292-0cd0-4ae3-8783-3133f9eaaa3b
+unit 1: extension unit, 63610682-5070-49ab-b8cc-b3855e8d221d
+unit 3: processing unit, source 10, controls 3f 06
+unit 4: output terminal, type 0x0101, source 3
+extension unit 2: GUID 46394292-0cd0-4ae3-8783-3133f9eaaa3b, 8 controls, selectors [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11], sources [10]
+extension unit 1: GUID 63610682-5070-49ab-b8cc-b3855e8d221d, 8 controls, selectors [3, 10, 14, 15, 16, 17, 18, 19, 20, 21, 24, 25, 29, 30, 31], sources [2]
+status interrupt endpoint 0x81
+streaming interface 1: endpoint 0x82, still capture method 2, trigger support 1 usage 1
+  format 1 MJPEG: 1536x1152@30, 4320x3240@10, 3072x1728@10, 2304x1728@30, 1920x1080@30, 1600x1200@30, 1280x720@30, 3264x2448@10, 2592x1944@10, 2304x1296@30
+  still frames (endpoint 0x82): 4320x3240
+not parsed: CS_INTERFACE subtype 0x01 len 9 (non-video); CS_INTERFACE subtype 0x02 len 12 (non-video); CS_INTERFACE subtype 0x06 len 9 (non-video); CS_INTERFACE subtype 0x03 len 9 (non-video); CS_INTERFACE subtype 0x01 len 7 (non-video); CS_INTERFACE subtype 0x02 len 11 (non-video)
+
+extension unit 2 46394292-0cd0-4ae3-8783-3133f9eaaa3b:
+  0x01: info 03 len 1
+  0x02: info 03 len 1
+  0x03: info 03 len 2
+  0x04: info 03 len 1
+  0x05: info 03 len 10
+  0x06: info 03 len 1024
+  0x07: info 03 len 1
+  0x08: info 03 len 1
+  0x09: info 03 len 1024
+  0x0a: info 03 len 12
+  0x0b: info 03 len 1024
+extension unit 1 63610682-5070-49ab-b8cc-b3855e8d221d:
+  0x03: info 03 len 3
+  0x0a: info 03 len 5 cur 7a 10 a9 00 a7
+  0x0e: info 03 len 21 cur 7a 30 00 10 a7 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00
+  0x0f: info 03 len 6 cur ff ff 00 10 a7 43
+  0x10: info 03 len 4
+  0x11: info 03 len 4
+  0x12: info 03 len 6 cur 06 00 00 10 a7 43
+  0x13: firmware selector, skipped
+  0x14: firmware selector, skipped
+  0x15: firmware selector, skipped
+  0x18: info 03 len 11
+  0x19: info 03 len 11
+  0x1d: info 03 len 29 cur 7a 10 22 47 58 31 34 30 30 42 5f 32 30 32 33 2e 31 31 2e 32 34 41 5f 56 33 31 33 22 00
+  0x1e: info 03 len 4
+  0x1f: info 03 len 5 cur 00 00 00 00 00
+
+AVFoundation:
+CZUR [UVC Camera VendorID_1276 ProductID_4353]
+  1280x720 420v up to 30.0 fps
+  1536x1152 420v up to 30.0 fps
+  1600x1200 420v up to 30.0 fps
+  1920x1080 420v up to 30.0 fps
+  2304x1296 420v up to 30.0 fps
+  2304x1728 420v up to 30.0 fps
+  2592x1944 420v up to 10.0 fps
+  3072x1728 420v up to 10.0 fps
+  3264x2448 420v up to 10.0 fps
+  4320x3240 420v up to 10.0 fps

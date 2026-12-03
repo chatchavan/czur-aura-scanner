@@ -29,7 +29,7 @@ let package = Package(
                 "AuraCore", "AuraDevice",
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
             ]),
-        .testTarget(name: "AuraCoreTests", dependencies: ["AuraCore"]),
+        .testTarget(name: "AuraCoreTests", dependencies: ["AuraCore"], exclude: ["Fixtures"]),
         .testTarget(name: "AuraDeviceTests", dependencies: ["AuraDevice"], exclude: ["Fixtures"]),
     ]
 )

@@ -1,0 +1,205 @@
+import CoreImage
+import Foundation
+
+/// Page-level steps after capture: find the sheet on the black mat, split a spread, remove fingers.
+public enum PageProcessing {
+    // MARK: Page area
+
+    /// Bounding box of the bright page area inside `r` (columns/rows where more than `fraction` of pixels are
+    /// brighter than the Otsu threshold between paper and mat).
+    public static func paperBounds(_ bmp: Bitmap, in r: PixelRect? = nil, fraction: Double = 0.35) -> PixelRect? {
+        let r = r ?? PixelRect(x: 0, y: 0, width: bmp.width, height: bmp.height)
+        guard r.width > 4, r.height > 4 else { return nil }
+        var hist = [Int](repeating: 0, count: 256)
+        let step = 4
+        for y in stride(from: r.y, to: r.y + r.height, by: step) {
+            for x in stride(from: r.x, to: r.x + r.width, by: step) { hist[bmp.luma(at: (y * bmp.width + x) * 4)] += 1 }
+        }
+        let t = Int(BookFlattener.otsu(hist))
+        var cols = [Int](repeating: 0, count: r.width), rows = [Int](repeating: 0, count: r.height)
+        for y in stride(from: r.y, to: r.y + r.height, by: 2) {
+            for x in stride(from: r.x, to: r.x + r.width, by: 2) where bmp.luma(at: (y * bmp.width + x) * 4) > t {
+                cols[x - r.x] += 1; rows[y - r.y] += 1
+            }
+        }
+        let cNeed = Int(Double(r.height / 2) * fraction), rNeed = Int(Double(r.width / 2) * fraction)
+        guard let (x0, x1) = longestRun(cols, need: cNeed, gap: r.width / 50),
+              let (y0, y1) = longestRun(rows, need: rNeed, gap: r.height / 50) else { return nil }
+        return PixelRect(x: r.x + x0, y: r.y + y0, width: x1 - x0 + 1, height: y1 - y0 + 1)
+    }
+
+    /// Longest run of even indices whose count exceeds `need`, bridging gaps up to `gap`.
+    static func longestRun(_ c: [Int], need: Int, gap: Int) -> (Int, Int)? {
+        var best: (Int, Int)?, start: Int?, lastHit = -1
+        for i in stride(from: 0, to: c.count, by: 2) {
+            if c[i] > need {
+                if start == nil || i - lastHit > gap { start = i }
+                lastHit = i
+                if best == nil || i - start! > best!.1 - best!.0 { best = (start!, i) }
+            }
+        }
+        return best
+    }
+
+    /// Splits a flattened spread at the gutter into left and right page, each cropped to its paper.
+    public static func splitSpread(_ bmp: Bitmap, gutterX: Int?) -> [Bitmap] {
+        let g = gutterX ?? darkestColumn(bmp)
+        let left = PixelRect(x: 0, y: 0, width: g, height: bmp.height)
+        let right = PixelRect(x: g, y: 0, width: bmp.width - g, height: bmp.height)
+        return [left, right].compactMap { r in
+            guard r.width > bmp.width / 8, let b = paperBounds(bmp, in: r) else { return nil }
+            return bmp.cropped(to: b)
+        }
+    }
+
+    /// Fallback gutter: the darkest column in the middle third of the paper.
+    static func darkestColumn(_ bmp: Bitmap) -> Int {
+        let b = paperBounds(bmp) ?? PixelRect(x: 0, y: 0, width: bmp.width, height: bmp.height)
+        let lo = b.x + b.width / 3, hi = b.x + 2 * b.width / 3
+        var best = (lo + hi) / 2, bestV = Int.max
+        for x in stride(from: lo, to: hi, by: 2) {
+            var s = 0
+            for y in stride(from: b.y + b.height / 10, to: b.y + 9 * b.height / 10, by: 4) { s += bmp.luma(at: (y * bmp.width + x) * 4) }
+            if s < bestV { bestV = s; best = x }
+        }
+        return best
+    }
+
+    // MARK: Flat sheets
+
+    /// Finds the sheet (largest bright region) and returns its four corners (top-left, top-right, bottom-right,
+    /// bottom-left) in image pixels, y down.
+    public static func sheetCorners(_ bmp: Bitmap) -> [CGPoint]? {
+        // work on a 1/4 size mask
+        let f = 4, w = bmp.width / f, h = bmp.height / f
+        var small = [UInt8](repeating: 0, count: w * h * 4)
+        for y in 0..<h { for x in 0..<w {
+            let s = ((y * f) * bmp.width + x * f) * 4, d = (y * w + x) * 4
+            let r = bmp.pixels[s], g = bmp.pixels[s + 1], b = bmp.pixels[s + 2]
+            // hands holding the sheet are bright too: leave them out of the sheet
+            let hand = isFinger(Int(r), Int(g), Int(b))
+            small[d] = hand ? 0 : r; small[d + 1] = hand ? 0 : g; small[d + 2] = hand ? 0 : b; small[d + 3] = 255
+        } }
+        let mask = BookFlattener.pageMask(Bitmap(width: w, height: h, pixels: small))
+        var tl = (Int.max, CGPoint.zero), tr = (Int.min, CGPoint.zero), br = (Int.min, CGPoint.zero), bl = (Int.max, CGPoint.zero)
+        var count = 0
+        for y in 0..<h { for x in 0..<w where mask[y * w + x] == 1 {
+            count += 1
+            let p = CGPoint(x: x * f, y: y * f)
+            if x + y < tl.0 { tl = (x + y, p) }
+            if x + y > br.0 { br = (x + y, p) }
+            if x - y > tr.0 { tr = (x - y, p) }
+            if x - y < bl.0 { bl = (x - y, p) }
+        } }
+        guard count > w * h / 50 else { return nil }
+        return [tl.1, tr.1, br.1, bl.1]
+    }
+
+    /// Perspective-corrects the sheet to an upright rectangle (CoreImage).
+    public static func straightenSheet(_ image: CGImage, corners c: [CGPoint]) -> CGImage? {
+        let h = CGFloat(image.height)
+        // CoreImage has y up
+        func ci(_ p: CGPoint) -> CIVector { CIVector(x: p.x, y: h - p.y) }
+        guard let f = CIFilter(name: "CIPerspectiveCorrection") else { return nil }
+        f.setValue(CIImage(cgImage: image), forKey: kCIInputImageKey)
+        f.setValue(ci(c[0]), forKey: "inputTopLeft")
+        f.setValue(ci(c[1]), forKey: "inputTopRight")
+        f.setValue(ci(c[2]), forKey: "inputBottomRight")
+        f.setValue(ci(c[3]), forKey: "inputBottomLeft")
+        guard let out = f.outputImage else { return nil }
+        return CIContext().createCGImage(out, from: out.extent)
+    }
+
+    // MARK: Fingers
+
+    /// Skin or a coloured finger cot: warm, saturated, not paper and not ink.
+    @inline(__always)
+    static func isFinger(_ r: Int, _ g: Int, _ b: Int) -> Bool { isSkin(r, g, b) || isCot(r, g, b) }
+
+    @inline(__always)
+    static func isSkin(_ r: Int, _ g: Int, _ b: Int) -> Bool {
+        let mx = max(r, g, b), mn = min(r, g, b)
+        guard mx > 90 else { return false }
+        let sat = Double(mx - mn) / Double(mx)
+        return r > g && g >= b - 5 && r - b > 25 && sat > 0.16
+    }
+
+    /// CZUR's yellow finger cots.
+    @inline(__always)
+    static func isCot(_ r: Int, _ g: Int, _ b: Int) -> Bool { r > 140 && g > 140 && Double(b) < 0.65 * Double(g) }
+
+    /// Removes fingers that reach in from the left or right edge: finger-coloured regions touching an outer band
+    /// of the page are filled with the paper colour of their rows. Returns the number of pixels changed.
+    @discardableResult
+    public static func removeFingers(_ bmp: inout Bitmap, band: Double = 0.03, cotBand: Double = 0.1) -> Int {
+        let w = bmp.width, h = bmp.height
+        var mask = [UInt8](repeating: 0, count: w * h)
+        bmp.pixels.withUnsafeBufferPointer { p in
+            for i in 0..<(w * h) where isFinger(Int(p[i * 4]), Int(p[i * 4 + 1]), Int(p[i * 4 + 2])) { mask[i] = 1 }
+        }
+        mask = Morphology.close(mask, w, h, radius: 3)
+        // keep components that touch the side bands and are large enough to be a finger
+        var label = [Int32](repeating: 0, count: w * h)
+        var keep = [UInt8](repeating: 0, count: w * h)
+        let bandW = Int(Double(w) * band), cotW = Int(Double(w) * cotBand), minArea = (w * h) / 2000
+        var next: Int32 = 0
+        var stack: [Int] = []
+        for s in 0..<(w * h) where mask[s] == 1 && label[s] == 0 {
+            next += 1; label[s] = next; stack.append(s)
+            var pts: [Int] = [], touchesBand = false, cotPixels = 0, inCotBand = false
+            while let p = stack.popLast() {
+                pts.append(p)
+                let x = p % w, y = p / w
+                if x < bandW || x >= w - bandW { touchesBand = true }
+                if x < cotW || x >= w - cotW { inCotBand = true }
+                if isCot(Int(bmp.pixels[p * 4]), Int(bmp.pixels[p * 4 + 1]), Int(bmp.pixels[p * 4 + 2])) { cotPixels += 1 }
+                if x > 0, mask[p - 1] == 1, label[p - 1] == 0 { label[p - 1] = next; stack.append(p - 1) }
+                if x < w - 1, mask[p + 1] == 1, label[p + 1] == 0 { label[p + 1] = next; stack.append(p + 1) }
+                if y > 0, mask[p - w] == 1, label[p - w] == 0 { label[p - w] = next; stack.append(p - w) }
+                if y < h - 1, mask[p + w] == 1, label[p + w] == 0 { label[p + w] = next; stack.append(p + w) }
+            }
+            // printed colour patches are rectangles; fingers and cots are rounded
+            var bx0 = w, bx1 = 0, by0 = h, by1 = 0
+            for p in pts { bx0 = min(bx0, p % w); bx1 = max(bx1, p % w); by0 = min(by0, p / w); by1 = max(by1, p / w) }
+            let fill = Double(pts.count) / Double((bx1 - bx0 + 1) * (by1 - by0 + 1))
+            if fill > 0.88 { continue }
+            let isCotComponent = cotPixels > pts.count / 3 && inCotBand
+            if (touchesBand || isCotComponent) && pts.count > minArea {
+                // fill the component's row and column spans: also covers the printed pattern on finger cots
+                var rowMin = [Int: Int](), rowMax = [Int: Int](), colMin = [Int: Int](), colMax = [Int: Int]()
+                for p in pts {
+                    let x = p % w, y = p / w
+                    rowMin[y] = min(rowMin[y] ?? x, x); rowMax[y] = max(rowMax[y] ?? x, x)
+                    colMin[x] = min(colMin[x] ?? y, y); colMax[x] = max(colMax[x] ?? y, y)
+                }
+                // fingers come in from the nearer side edge: fill each row from that edge
+                let fromLeft = (rowMin.values.min() ?? 0) < w - 1 - (rowMax.values.max() ?? w - 1)
+                for (y, a) in rowMin {
+                    let lo = fromLeft ? 0 : a, hi = fromLeft ? rowMax[y]! : w - 1
+                    for x in lo...hi { keep[y * w + x] = 1 }
+                }
+                for (x, a) in colMin { for y in a...colMax[x]! { keep[y * w + x] = 1 } }
+            }
+        }
+        keep = Morphology.dilate(keep, w, h, radius: max(3, w / 300))
+        // paper colour per row: bright median of the row outside the mask
+        var changed = 0
+        for y in 0..<h {
+            var vals: [Int] = []
+            for x in stride(from: 0, to: w, by: 3) where keep[y * w + x] == 0 {
+                let i = (y * w + x) * 4
+                vals.append((Int(bmp.pixels[i]) << 16) | (Int(bmp.pixels[i + 1]) << 8) | Int(bmp.pixels[i + 2]))
+            }
+            guard !vals.isEmpty else { continue }
+            // brightest 30 %: paper, not ink
+            let sorted = vals.sorted { ($0 >> 16) + (($0 >> 8) & 255) + ($0 & 255) < ($1 >> 16) + (($1 >> 8) & 255) + ($1 & 255) }
+            let paper = sorted[Int(Double(sorted.count) * 0.85)]
+            for x in 0..<w where keep[y * w + x] == 1 {
+                let i = (y * w + x) * 4
+                bmp.pixels[i] = UInt8(paper >> 16); bmp.pixels[i + 1] = UInt8((paper >> 8) & 255); bmp.pixels[i + 2] = UInt8(paper & 255)
+                changed += 1
+            }
+        }
+        return changed
+    }
+}

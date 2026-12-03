@@ -75,7 +75,7 @@ public struct Bitmap: Sendable {
 
     /// Luminance (0-255) of the pixel at byte offset `i` (= (y*width+x)*4).
     @inline(__always)
-    func luma(at i: Int) -> Int {
+    public func luma(at i: Int) -> Int {
         (Int(pixels[i]) * 77 + Int(pixels[i + 1]) * 151 + Int(pixels[i + 2]) * 28) >> 8
     }
 

@@ -76,9 +76,11 @@ public final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBuffer
     /// Called on the capture queue for every frame (preview, motion detection). Keep it cheap.
     public var onFrame: ((CVPixelBuffer) -> Void)?
     public private(set) var activeFormat: CameraFormat?
+    private let preferred: (width: Int, height: Int)?
 
     public init(device: AVCaptureDevice, preferred: (width: Int, height: Int)? = nil) throws {
         self.device = device
+        self.preferred = preferred
         super.init()
         let input = try AVCaptureDeviceInput(device: device)
         session.beginConfiguration()
@@ -119,7 +121,14 @@ public final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBuffer
         }
     }
 
-    public func start() { queue.async { self.session.startRunning() } }
+    /// Starts the session. The format is set again once running: startRunning() applies the session preset,
+    /// which replaced the 4:3 preview by 1920x1080 (seen on the Aura 2026-12-03).
+    public func start() {
+        queue.async {
+            self.session.startRunning()
+            try? self.select(preferred: self.preferred)
+        }
+    }
     public func stop() { queue.async { self.session.stopRunning() } }
 
     /// The next frame as a CGImage (times out after `timeout` seconds).

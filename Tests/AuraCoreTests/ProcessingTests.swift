@@ -1,0 +1,116 @@
+import CoreGraphics
+import Foundation
+import Testing
+@testable import AuraCore
+
+struct LaserLineTests {
+    static let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures")
+
+    /// Real laser frame (T3/T4 in a book, 2026-12-03), downscaled to 960x540.
+    @Test func findsThreeLinesInRealFrame() throws {
+        let bmp = try Bitmap.load(Self.fixtures.appendingPathComponent("laser-t3t4-960.jpg"))
+        let scan = try #require(LaserLines.detect(bmp))
+        #expect(scan.lines.count == 3)
+        // baselines on the mat: near-horizontal and in order
+        #expect(scan.baselines.allSatisfy { abs($0.slope) < 0.01 })
+        let ys = scan.baselines.map { $0.intercept }
+        #expect(ys == ys.sorted())
+        // the pages rise up to ~62 px (124 px in the 1920 frame); the mat stays at 0
+        let dmax = (0..<3).map { scan.displacement($0).max() ?? 0 }
+        #expect(dmax.allSatisfy { $0 > 35 && $0 < 80 })
+        #expect(scan.displacement(1)[10] < 2)
+        #expect(LaserLines.redPixelCount(bmp) > 300)
+    }
+
+    /// Synthetic: white page on black, three red lines with a bump of 30 px over the page.
+    static func synthetic(width w: Int = 800, height h: Int = 600, bump: Double = 30) -> Bitmap {
+        var px = [UInt8](repeating: 20, count: w * h * 4)
+        for y in 60..<540 { for x in 150..<650 { let i = (y * w + x) * 4; px[i] = 235; px[i + 1] = 235; px[i + 2] = 235 } }
+        for base in [150.0, 300.0, 450.0] {
+            for x in 0..<w {
+                var y = base
+                if x >= 150 && x < 650 { y -= bump * sin(Double.pi * Double(x - 150) / 500) }
+                for dy in -1...1 {
+                    let i = (Int(y.rounded()) + dy) * w * 4 + x * 4
+                    px[i] = 255; px[i + 1] = 30; px[i + 2] = 40
+                }
+            }
+        }
+        return Bitmap(width: w, height: h, pixels: px)
+    }
+
+    @Test func syntheticBumpIsMeasured() throws {
+        let scan = try #require(LaserLines.detect(Self.synthetic()))
+        #expect(scan.lines.count == 3)
+        for i in 0..<3 {
+            let d = scan.displacement(i)
+            #expect(abs(d[400] - 30) < 2)
+            #expect(d[50] < 1)
+        }
+    }
+
+    @Test func flatteningUnrollsTheBump() throws {
+        let frame = Self.synthetic(bump: 40)
+        let f = try #require(BookFlattener.flatten(still: frame, laserFrame: frame))
+        // the unrolled page is wider than the projected one
+        #expect(f.image.width > frame.width)
+        #expect(f.maxHeightMM > 5)
+    }
+}
+
+struct PageProcessingTests {
+    /// Black mat with a white quadrilateral.
+    static func sheet(corners: [(Int, Int)], w: Int = 600, h: Int = 450) -> Bitmap {
+        var px = [UInt8](repeating: 15, count: w * h * 4)
+        func inside(_ x: Int, _ y: Int) -> Bool {
+            var s = 0
+            for k in 0..<4 {
+                let (x0, y0) = corners[k], (x1, y1) = corners[(k + 1) % 4]
+                let c = (x1 - x0) * (y - y0) - (y1 - y0) * (x - x0)
+                s += c >= 0 ? 1 : -1
+            }
+            return abs(s) == 4
+        }
+        for y in 0..<h { for x in 0..<w where inside(x, y) { let i = (y * w + x) * 4; px[i] = 240; px[i + 1] = 240; px[i + 2] = 240 } }
+        return Bitmap(width: w, height: h, pixels: px)
+    }
+
+    @Test func findsSheetCorners() throws {
+        let c = [(100, 60), (500, 80), (480, 400), (120, 380)]
+        let bmp = Self.sheet(corners: c)
+        let found = try #require(PageProcessing.sheetCorners(bmp))
+        for (p, q) in zip(found, c) {
+            #expect(abs(Double(p.x) - Double(q.0)) < 10 && abs(Double(p.y) - Double(q.1)) < 10)
+        }
+        let img = try #require(PageProcessing.straightenSheet(bmp.cgImage()!, corners: found))
+        // CoreImage sizes the output from the longer edges
+        #expect(img.width > 360 && img.width < 420 && img.height > 300 && img.height < 360, "\(img.width)x\(img.height)")
+    }
+
+    @Test func removesFingerAtEdgeButKeepsPatch() throws {
+        let w = 400, h = 500
+        var px = [UInt8](repeating: 240, count: w * h * 4)
+        // a skin-coloured finger (half ellipse) from the left edge
+        for y in 200..<240 { for x in 0..<80 where Double(x * x) / 6400 + Double((y - 220) * (y - 220)) / 400 < 1 {
+            let i = (y * w + x) * 4; px[i] = 210; px[i + 1] = 160; px[i + 2] = 130
+        } }
+        // a printed yellow rectangle near the right edge
+        for y in 300..<360 { for x in 300..<380 { let i = (y * w + x) * 4; px[i] = 240; px[i + 1] = 230; px[i + 2] = 60 } }
+        var bmp = Bitmap(width: w, height: h, pixels: px)
+        let n = PageProcessing.removeFingers(&bmp)
+        #expect(n > 1000)
+        #expect(bmp.luma(at: (220 * w + 20) * 4) > 200)     // finger gone
+        #expect(bmp.pixels[(330 * w + 340) * 4 + 2] < 100)   // patch kept (still yellow)
+    }
+
+    @Test func splitsSpreadAtGutter() throws {
+        let w = 800, h = 500
+        var px = [UInt8](repeating: 15, count: w * h * 4)
+        for y in 50..<450 { for x in 100..<700 where abs(x - 400) > 3 {
+            let i = (y * w + x) * 4; px[i] = 235; px[i + 1] = 235; px[i + 2] = 235
+        } }
+        let pages = PageProcessing.splitSpread(Bitmap(width: w, height: h, pixels: px), gutterX: 400)
+        #expect(pages.count == 2)
+        #expect(pages.allSatisfy { abs($0.width - 297) < 10 && abs($0.height - 400) < 10 })
+    }
+}

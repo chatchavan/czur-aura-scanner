@@ -1,10 +1,12 @@
 # CZUR Aura scanner (native macOS app)
 
 Self-contained macOS app for the CZUR Aura overhead book scanner (USB 04fc:1101, UVC camera + vendor extension unit).
-No CZUR software or network needed. Status: skeleton built 2026-12-03 (CLI probe, window app, tests); scanner not yet connected, nothing verified on the device.
+No CZUR software or network needed. Status 2026-12-03: scanner connected; pedal, laser capture, book flattening, page split, finger removal and flat
+sheets work on the recorded scans (`docs-dev/flattening.md`). First in-app run of the new pipeline not yet verified.
 
 ## Read first
 - `docs-dev/WP0-research.md`: device facts, the decoded CZUR command set, feasibility, first-session checklist, decisions.
+- `docs-dev/flattening.md`: verified device facts (pedal 0x10, laser, scale, preview crop) and the flattening model.
 - `docs-dev/czur-5.5.1-xu-calls.txt` + `scripts/czur-xu-decode.py`: XU calls read from CZUR Scanner 5.5.1's binary.
 - Sister project `~/local_git/SnapScan` (ScanSnap): code is copied from there, not shared (user's decision).
 
@@ -39,6 +41,9 @@ No CZUR software or network needed. Status: skeleton built 2026-12-03 (CLI probe
   `aura probe` (writes `Sample/probe-<date>/`), `aura get --selector 0x0a [--unit --length --request cur|len|info|min|max|def]`,
   `aura watch` (polls XU selectors, prints changes), `aura grab --out x.png [--size WxH]`,
   `aura command take-photo --yes` (ACTIVE: ask the user first). `--vid/--pid` target another device (C922: 0x046d 0x085c).
+  `aura process --mode book|flat --still s.png [--laser l.jpg --clean c.jpg] --out dir` (pipeline on files),
+  `aura laser frame.jpg` (laser lines), `sudo aura status --capture` (UVC status endpoint; detaches the camera).
+- Raw scans: `Sample/scans/` (git-ignored, see its README).
 
 ## Verified without the Aura (2026-12-03, Logitech C922 as stand-in)
 - Control requests from a normal user process work (GET_DESCRIPTOR, XU GET_INFO/GET_LEN/GET_CUR, processing-unit brightness):
@@ -47,5 +52,6 @@ No CZUR software or network needed. Status: skeleton built 2026-12-03 (CLI probe
   if its MJPEG descriptor offers it.
 - Not verified: anything while the camera is streaming (Claude's shell has no camera permission; `aura grab` fails there):
   run the app or `aura grab` from Terminal.
+- Verified on the Aura 2026-12-03: see `docs-dev/flattening.md` (pedal = XU 0x10 while streaming; knob press drops USB).
 - Swift exclusivity trap: closures capturing an `inout` parameter that another call also mutates crash at runtime
   ("Simultaneous accesses"): the descriptor parser is a mutating struct instead.
