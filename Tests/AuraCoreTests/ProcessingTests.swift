@@ -227,4 +227,13 @@ struct BookModeSheetTests {
         #expect(out.pages.count == 1, "\(out.notes)")
         #expect(out.warnings.isEmpty)
     }
+
+    /// Raw mode returns the photo unchanged, also with a second shot.
+    @Test func rawModeKeepsThePhoto() throws {
+        let frame = LaserLineTests.synthetic(bump: 0)
+        let img = try #require(frame.cgImage())
+        let out = try ScanProcessor.process(still: img, secondStill: img, laserFrame: img, mode: .raw, options: .init())
+        #expect(out.pages.count == 1)
+        #expect(out.pages[0].width == frame.width && out.pages[0].pixels == frame.pixels)
+    }
 }

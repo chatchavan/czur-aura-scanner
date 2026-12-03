@@ -80,6 +80,15 @@ held by hand (fingers removed), T6 two shots: clean. PDF export with OCR: text l
 - A T1 held up by hand came out 231 x 327 mm (A4 is 210 x 297): a sheet lifted off the mat is closer to the camera;
   flat mode does not correct the scale for that.
 
+## Post-hoc processing (app, 2026-12-03)
+Each scan is a capture that keeps its raw files (`capture-NNN.png`, `capture-NNN-b.png` for a second shot,
+`laser-NNN.jpg`, `clean-NNN.jpg`) and its own options, listed in `captures.json` in the run folder. Selecting a page
+shows a "Scan N" panel: process as Book / Single sheet / Photo as taken (`ScanProcessor.Mode.raw`), flatten, split,
+remove fingers, straighten, fill fingers from the second shot, and "Show original photo". Any change processes the
+raw files again in the background and replaces that scan's pages (`page-NNN-k-vV.png`, V = processing version; page
+edits are kept when the page count stays the same). CLI: `aura process --mode raw`, `--no-flatten`, `--no-split`,
+`--no-deskew`.
+
 ## Open
 - Verify the 4:3 preview mapping and the laser frame pick in the app (first scan with the new build).
 - The CZUR still protocol (0x17 still size, 0x0b/0x0d) is still unused: stills come from the largest AVFoundation format.

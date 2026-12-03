@@ -322,7 +322,7 @@ func describeStatus(_ b: [UInt8]) -> String {
 struct Process: ParsableCommand {
     static let configuration = CommandConfiguration(
         abstract: "Process a capture into pages: book (laser flattening, split, fingers) or flat (sheet, perspective).")
-    @Option(help: "book or flat.") var mode = "book"
+    @Option(help: "book, flat or raw (photo as taken).") var mode = "book"
     @Option(help: "Full-resolution still (PNG/JPEG).") var still: String
     @Option(help: "Same page with the fingers moved (two-shot finger removal).") var second: String?
     @Option(help: "Preview frame with the laser lines (book mode).") var laser: String?
@@ -332,12 +332,16 @@ struct Process: ParsableCommand {
     @Option(help: "Laser gain (height = displacement / gain), default from AuraGeometry.") var laserGain: Double?
     @Option(help: "Camera height above the mat in mm, default from AuraGeometry.") var cameraHeight: Double?
     @Flag(help: "Also write the flattened spread before splitting.") var spread = false
+    @Flag(help: "Book mode: do not flatten with the laser lines.") var noFlatten = false
+    @Flag(help: "Book mode: do not split the spread.") var noSplit = false
+    @Flag(help: "Do not straighten the page.") var noDeskew = false
 
     func run() throws {
-        guard let m = ScanProcessor.Mode(rawValue: mode) else { throw ValidationError("--mode book or flat") }
+        guard let m = ScanProcessor.Mode(rawValue: mode) else { throw ValidationError("--mode book, flat or raw") }
         let load = { (p: String) throws -> CGImage in try PageEditor.loadImage(URL(fileURLWithPath: p)) }
         var o = ScanProcessor.Options()
         o.removeFingers = !keepFingers
+        o.flatten = !noFlatten; o.split = !noSplit; o.deskew = !noDeskew
         if let v = laserGain { o.geometry.laserGain = v }
         if let v = cameraHeight { o.geometry.cameraHeight = v }
         let t0 = Date()

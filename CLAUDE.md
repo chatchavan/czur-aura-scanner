@@ -31,7 +31,7 @@ sheets work on the recorded scans (`docs-dev/flattening.md`). First in-app run o
 - `Sources/aura`: CLI.
 
 ## Commands
-- `swift build`, `swift test --no-parallel` (44 tests, no hardware). After a build look for `error` in the output.
+- `swift build`, `swift test --no-parallel` (45 tests, no hardware). After a build look for `error` in the output.
 - App: double-click `Ω build Aura Scanner.command` or `scripts/build-app.sh run [--camera C922]` -> `build/Aura Scanner.app`
   (CLI inside at `Contents/Helpers/aura`). `--camera <name>` uses another webcam instead of the Aura.
 - Layout check without camera permission: `"build/Aura Scanner.app/Contents/MacOS/AuraScanner" --snapshot <dir> [--sample <folder of images>]`.
@@ -41,7 +41,7 @@ sheets work on the recorded scans (`docs-dev/flattening.md`). First in-app run o
   `aura probe` (writes `Sample/probe-<date>/`), `aura get --selector 0x0a [--unit --length --request cur|len|info|min|max|def]`,
   `aura watch` (polls XU selectors, prints changes), `aura grab --out x.png [--size WxH]`,
   `aura command take-photo --yes` (ACTIVE: ask the user first). `--vid/--pid` target another device (C922: 0x046d 0x085c).
-  `aura process --mode book|flat --still s.png [--second s2.png --laser l.jpg --clean c.jpg] --out dir` (pipeline on files),
+  `aura process --mode book|flat|raw [--no-flatten --no-split --no-deskew] --still s.png [--second s2.png --laser l.jpg --clean c.jpg] --out dir` (pipeline on files),
   `aura laser frame.jpg [--still s.png --overlay o.png --clean c.jpg]` (laser lines; overlay shows lines, segments,
   left-out red), `aura process ... --laser-gain --camera-height` (geometry fits), `sudo aura status --capture` (UVC status endpoint; detaches the camera).
 - Raw scans: `Sample/scans/` (git-ignored, see its README).

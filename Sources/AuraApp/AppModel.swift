@@ -11,10 +11,36 @@ enum ScanMode: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
-/// One captured page: the raw capture on disk (never changed) plus its edits.
+/// How one capture is turned into pages; can be changed after the scan (the raw photos are kept).
+struct CaptureOptions: Equatable, Codable {
+    var mode: ScanProcessor.Mode
+    var flatten = true
+    var split = true
+    var removeFingers = true
+    var useSecondShot = true
+    var straighten = true
+}
+
+/// One capture: the raw photos on disk (never changed) and the options that make its pages.
+struct Capture: Identifiable, Codable {
+    var id = UUID()
+    let number: Int
+    let still: URL
+    var second: URL?
+    var laser: URL?
+    var clean: URL?
+    var options: CaptureOptions
+    var notes: [String] = []
+    var warnings: [String] = []
+    /// Bumped on every processing request; only the latest result is used.
+    var version = 0
+}
+
+/// One page: an image made from a capture (rewritten when the capture is processed again) plus its edits.
 struct ScannedPage: Identifiable, Equatable {
     let id = UUID()
     let rawURL: URL
+    var captureID: UUID?
     var adjustments = PageAdjustments()
     var thumbnail: CGImage?
     var dpi: Int
@@ -37,6 +63,13 @@ final class AppModel {
     var mode: ScanMode = .book { didSet { firstShot = nil } }
     var pages: [ScannedPage] = []
     var selection: ScannedPage.ID?
+    var captures: [Capture] = []
+    /// Captures being processed (spinner in the processing panel).
+    var processing: Set<UUID> = []
+    /// Show the selected page's original photo instead of the page.
+    var showOriginal = false { didSet { refreshSelectedPreview() } }
+    /// The big preview currently shows the original photo.
+    private(set) var previewIsOriginal = false
     var status = "Looking for the scanner…"
     var busy = false
     var ocr = true
@@ -64,7 +97,7 @@ final class AppModel {
     /// Two shots per page with the fingers moved in between: the second fills in what fingers cover in the first.
     var twoShots = false { didSet { if !twoShots { firstShot = nil } } }
     /// First shot of a two-shot page, waiting for the second.
-    private(set) var firstShot: (n: Int, image: CGImage, laser: CGImage?, clean: CGImage?)?
+    private(set) var firstShot: (n: Int, still: URL, laser: URL?, clean: URL?)?
     var waitingForSecondShot: Bool { firstShot != nil }
     private var captureCount = 0
     /// Optional camera name to use instead of the Aura (testing with another webcam: --camera C922).
@@ -75,8 +108,15 @@ final class AppModel {
     }()
 
     var selectedIndex: Int? { pages.firstIndex { $0.id == selection } }
+    var selectedCapture: Capture? {
+        guard let i = selectedIndex, let c = pages[i].captureID else { return nil }
+        return captures.first { $0.id == c }
+    }
     /// Crop of the selected page (normalised, top-left origin), for the preview overlay.
-    var selectedCrop: CGRect { selectedIndex.map { pages[$0].adjustments.crop } ?? CGRect(x: 0, y: 0, width: 1, height: 1) }
+    var selectedCrop: CGRect {
+        guard !previewIsOriginal, let i = selectedIndex else { return CGRect(x: 0, y: 0, width: 1, height: 1) }
+        return pages[i].adjustments.crop
+    }
 
     func start() {
         ScanLog.shared.configure(enabled: true)
@@ -169,7 +209,7 @@ final class AppModel {
         warning = nil
         status = "Capturing…"
         do {
-            var laserFrame: CGImage?, cleanFrame: CGImage?
+            var laserURL: URL?, cleanURL: URL?
             if mode == .book && second == nil {
                 if trigger == .button, usbConnected { try? extensionUnit()?.send(.takePhoto) }   // lights the laser
                 var frames: [CGImage] = []
@@ -180,12 +220,12 @@ final class AppModel {
                     fr.map { (try? Bitmap(cgImage: $0)).map { LaserLines.redPixelCount($0, step: 3) } ?? 0 }
                 }.value
                 if let i = scored.indices.max(by: { scored[$0] < scored[$1] }), scored[i] > 300 {
-                    laserFrame = frames[i]
-                    try? PageEditor.write(frames[i], to: workDir.appendingPathComponent(String(format: "laser-%03d.jpg", n)))
+                    let u = workDir.appendingPathComponent(String(format: "laser-%03d.jpg", n))
+                    if (try? PageEditor.write(frames[i], to: u)) != nil { laserURL = u }
                 }
-                cleanFrame = frames.last
-                if let c = cleanFrame, frames.count > 1 {
-                    try? PageEditor.write(c, to: workDir.appendingPathComponent(String(format: "clean-%03d.jpg", n)))
+                if let c = frames.last, frames.count > 1 {
+                    let u = workDir.appendingPathComponent(String(format: "clean-%03d.jpg", n))
+                    if (try? PageEditor.write(c, to: u)) != nil { cleanURL = u }
                 }
                 ScanLog.shared.write("laser", "\(frames.count) frames, red \(scored.max() ?? 0)")
             }
@@ -198,46 +238,96 @@ final class AppModel {
             try PageEditor.write(image, to: url)
             ScanLog.shared.write("scan", "\(url.path) \(image.width)x\(image.height)")
             if twoShots && second == nil {
-                firstShot = (n, image, laserFrame, cleanFrame)
+                firstShot = (n, url, laserURL, cleanURL)
                 status = "Shot 1 of 2 taken. Move your fingers to other places on the page, then scan again."
                 return
             }
             firstShot = nil
-            // two shots: the first one is the main picture (its laser frame), the second fills in the fingers
-            let mainImage = second?.image ?? image, secondImage: CGImage? = second == nil ? nil : image
-            if let f = second { laserFrame = f.laser; cleanFrame = f.clean }
-            status = "Processing…"
-            var opts = ScanProcessor.Options()
+            // two shots: the first one is the main picture (with the laser frame), the second fills in the fingers
+            var opts = CaptureOptions(mode: mode == .book ? .book : .flat)
             opts.removeFingers = removeFingers
-            opts.dpi = AuraModel.dpi(forImageWidth: mainImage.width)
-            let pm: ScanProcessor.Mode = mode == .book ? .book : .flat
-            let lf = laserFrame, cf = cleanFrame
-            let out = try await Task.detached {
-                try ScanProcessor.process(still: mainImage, secondStill: secondImage, laserFrame: lf, cleanFrame: cf,
-                                          mode: pm, options: opts)
-            }.value
-            var added = 0
-            for (k, bmp) in out.pages.enumerated() {
-                guard let img = bmp.cgImage() else { continue }
-                let pu = workDir.appendingPathComponent(String(format: "page-%03d-%d.png", n, k + 1))
-                try PageEditor.write(img, to: pu)
-                var page = ScannedPage(rawURL: pu, dpi: opts.dpi)
-                page.thumbnail = PageEditor.render(img, page.adjustments, maxSide: 240)
-                pages.append(page)
-                added += 1
-            }
-            if let last = pages.last { select(last.id) }
-            status = "Scan \(n): \(out.notes.joined(separator: ", "))."
-            if !out.warnings.isEmpty {
-                warning = "Scan \(n): " + out.warnings.joined(separator: " ")
-                NSSound(named: "Funk")?.play()
-                ScanLog.shared.write("process", "scan \(n) warning: \(out.warnings.joined(separator: " "))")
-            }
-            ScanLog.shared.write("process", "scan \(n): \(out.notes.joined(separator: "; ")); \(added) saved")
+            let cap = Capture(number: n, still: second?.still ?? url, second: second == nil ? nil : url,
+                              laser: second?.laser ?? laserURL, clean: second?.clean ?? cleanURL, options: opts)
+            captures.append(cap)
+            await process(cap.id, isNew: true)
         } catch {
             status = "Capture failed: \(error)"
             ScanLog.shared.write("scan", "failed: \(error)")
         }
+    }
+
+    /// Processes one capture with its current options and replaces its pages (edits are kept when the number of
+    /// pages stays the same). Raw photos are only read.
+    func process(_ id: Capture.ID, isNew: Bool = false) async {
+        guard let ci = captures.firstIndex(where: { $0.id == id }) else { return }
+        captures[ci].version += 1
+        let cap = captures[ci], version = cap.version
+        processing.insert(id)
+        defer { if captures.first(where: { $0.id == id })?.version == version { processing.remove(id) } }
+        status = "Processing scan \(cap.number)…"
+        do {
+            let o = cap.options
+            let (out, dpi) = try await Task.detached { () throws -> (ScanProcessor.Output, Int) in
+                let still = try PageEditor.loadImage(cap.still)
+                let second = o.useSecondShot ? try cap.second.map(PageEditor.loadImage) : nil
+                var opts = ScanProcessor.Options()
+                opts.removeFingers = o.removeFingers; opts.deskew = o.straighten
+                opts.flatten = o.flatten; opts.split = o.split
+                opts.dpi = AuraModel.dpi(forImageWidth: still.width)
+                let r = try ScanProcessor.process(still: still, secondStill: second, laserFrame: try cap.laser.map(PageEditor.loadImage),
+                                                  cleanFrame: try cap.clean.map(PageEditor.loadImage), mode: o.mode, options: opts)
+                return (r, opts.dpi)
+            }.value
+            guard let ci2 = captures.firstIndex(where: { $0.id == id }), captures[ci2].version == version else { return }
+            let old = pages.filter { $0.captureID == id }
+            var fresh: [ScannedPage] = []
+            for (k, bmp) in out.pages.enumerated() {
+                guard let img = bmp.cgImage() else { continue }
+                let pu = workDir.appendingPathComponent(String(format: "page-%03d-%d-v%d.png", cap.number, k + 1, version))
+                try PageEditor.write(img, to: pu)
+                var page = ScannedPage(rawURL: pu, dpi: dpi)
+                page.captureID = id
+                if old.count == out.pages.count { page.adjustments = old[k].adjustments }
+                page.thumbnail = PageEditor.render(img, page.adjustments, maxSide: 240)
+                fresh.append(page)
+            }
+            let selectedK = old.firstIndex { $0.id == selection }
+            let at = pages.firstIndex { $0.captureID == id } ?? pages.count
+            pages.removeAll { $0.captureID == id }
+            pages.insert(contentsOf: fresh, at: min(at, pages.count))
+            captures[ci2].notes = out.notes
+            captures[ci2].warnings = out.warnings
+            saveManifest()
+            if isNew, let last = fresh.last { select(last.id) }
+            else if let k = selectedK, !fresh.isEmpty { select(fresh[min(k, fresh.count - 1)].id) }
+            status = "Scan \(cap.number): \(out.notes.joined(separator: ", "))."
+            if isNew && !out.warnings.isEmpty {
+                warning = "Scan \(cap.number): " + out.warnings.joined(separator: " ")
+                NSSound(named: "Funk")?.play()
+                ScanLog.shared.write("process", "scan \(cap.number) warning: \(out.warnings.joined(separator: " "))")
+            }
+            ScanLog.shared.write("process", "scan \(cap.number) v\(version) \(o): \(out.notes.joined(separator: "; ")); \(fresh.count) pages")
+        } catch {
+            status = "Processing failed: \(error)"
+            ScanLog.shared.write("process", "scan \(cap.number) failed: \(error)")
+        }
+    }
+
+    /// Changes the processing options of the selected page's capture and processes it again.
+    func updateCaptureOptions(_ change: (inout CaptureOptions) -> Void) {
+        guard let c = selectedCapture, let i = captures.firstIndex(where: { $0.id == c.id }) else { return }
+        var o = captures[i].options
+        change(&o)
+        guard o != captures[i].options else { return }
+        captures[i].options = o
+        Task { await process(c.id) }
+    }
+
+    /// captures.json in the run folder: the raw files of each capture and its options.
+    private func saveManifest() {
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? enc.encode(captures) { try? data.write(to: workDir.appendingPathComponent("captures.json")) }
     }
 
     /// Opens the folder with this run's raw captures, laser frames and processed pages.
@@ -268,6 +358,12 @@ final class AppModel {
     }
 
     private func refreshSelectedPreview() {
+        if showOriginal, let c = selectedCapture, let photo = try? PageEditor.loadImage(c.still) {
+            selectedPreview = PageEditor.render(photo, PageAdjustments(), maxSide: 1600)
+            previewIsOriginal = true
+            return
+        }
+        previewIsOriginal = false
         guard let i = selectedIndex, let raw = try? PageEditor.loadImage(pages[i].rawURL) else {
             selectedPreview = nil; return
         }

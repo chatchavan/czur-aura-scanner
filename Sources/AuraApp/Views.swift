@@ -129,6 +129,9 @@ struct Sidebar: View {
                     }
                 }
 
+                if model.selectedCapture != nil {
+                    ProcessPanel(model: model)
+                }
                 if model.selectedIndex != nil {
                     AdjustPanel(model: model)
                 }
@@ -146,6 +149,62 @@ struct Sidebar: View {
                 }
             }
             .padding(12)
+        }
+    }
+}
+
+/// How the selected page's capture is processed; changing anything processes the raw photos again.
+struct ProcessPanel: View {
+    @Bindable var model: AppModel
+
+    private func toggle(_ title: String, _ kp: WritableKeyPath<CaptureOptions, Bool>, help: String) -> some View {
+        Toggle(title, isOn: Binding(get: { model.selectedCapture?.options[keyPath: kp] ?? false },
+                                    set: { v in model.updateCaptureOptions { $0[keyPath: kp] = v } }))
+            .help(help)
+    }
+
+    var body: some View {
+        if let c = model.selectedCapture {
+            GroupBox {
+                VStack(alignment: .leading, spacing: 8) {
+                    Picker("Process as", selection: Binding(get: { c.options.mode },
+                                                            set: { m in model.updateCaptureOptions { $0.mode = m } })) {
+                        Text("Book").tag(ScanProcessor.Mode.book)
+                        Text("Single sheet").tag(ScanProcessor.Mode.flat)
+                        Text("Photo as taken").tag(ScanProcessor.Mode.raw)
+                    }
+                    if c.options.mode == .book {
+                        toggle("Flatten curved pages", \.flatten, help: "Use the laser lines to unroll the curved pages")
+                            .disabled(c.laser == nil)
+                        toggle("Split into two pages", \.split, help: "Cut the spread at the gutter")
+                    }
+                    if c.options.mode != .raw {
+                        toggle("Remove fingers", \.removeFingers, help: "Paint over fingers at the page edges")
+                        toggle("Straighten", \.straighten, help: "Turn the page so the text lines are level")
+                        if c.second != nil {
+                            toggle("Fill fingers from 2nd shot", \.useSecondShot, help: "Use the second photo where the first shows fingers")
+                        }
+                    }
+                    if c.options.mode == .book && c.laser == nil {
+                        Text("No laser frame for this scan: pages are not flattened.").font(.caption).foregroundStyle(.secondary)
+                    }
+                    Toggle("Show original photo", isOn: $model.showOriginal)
+                    ForEach(c.warnings, id: \.self) { w in
+                        Label(w, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    if !c.notes.isEmpty {
+                        Text(c.notes.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            } label: {
+                HStack {
+                    Text("Scan \(c.number)")
+                    if model.processing.contains(c.id) { ProgressView().controlSize(.mini) }
+                }
+            }
         }
     }
 }

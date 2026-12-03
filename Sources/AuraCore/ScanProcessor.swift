@@ -4,11 +4,17 @@ import Foundation
 /// From one capture to finished pages: book (laser flattening, page split, finger removal, deskew) or flat
 /// (find the sheet, perspective correction, finger removal, deskew).
 public enum ScanProcessor {
-    public enum Mode: String, Sendable, CaseIterable { case book, flat }
+    /// book: flatten with the laser, split at the gutter; flat: find the sheet and straighten its perspective;
+    /// raw: the photo as taken (no processing at all).
+    public enum Mode: String, Sendable, CaseIterable, Codable { case book, flat, raw }
 
     public struct Options: Sendable {
         public var removeFingers = true
         public var deskew = true
+        /// Book mode: flatten the curved pages with the laser lines (off: crop to the paper only).
+        public var flatten = true
+        /// Book mode: split the spread at the gutter into two pages.
+        public var split = true
         public var dpi = 226
         public var geometry = AuraGeometry()
         public init() {}
@@ -68,7 +74,7 @@ public enum ScanProcessor {
             var spread: Bitmap
             var gutter: Int?
             var flatSheet = false
-            if let lf = laserFrame, let flat = BookFlattener.flatten(
+            if o.flatten, let lf = laserFrame, let flat = BookFlattener.flatten(
                 still: bmp, laserFrame: try Bitmap(cgImage: lf), cleanFrame: try cleanFrame.map(Bitmap.init(cgImage:)),
                 reference: secondStill == nil ? nil : firstShot, geometry: o.geometry) {
                 spread = flat.image; gutter = flat.gutterX
@@ -83,7 +89,8 @@ public enum ScanProcessor {
                 }
             } else {
                 spread = bmp
-                notes.append(laserFrame == nil ? "no laser frame: not flattened" : "laser lines not found: not flattened")
+                notes.append(!o.flatten ? "not flattened (off)"
+                             : laserFrame == nil ? "no laser frame: not flattened" : "laser lines not found: not flattened")
             }
             if flatSheet {
                 notes.append("no book (flat, no gutter): one sheet")
@@ -94,11 +101,13 @@ public enum ScanProcessor {
                     if let g = gutter { gutter = g - b.x }
                     spread = spread.cropped(to: b)
                 }
-                pages = PageProcessing.splitSpread(spread, gutterX: gutter)
+                pages = o.split ? PageProcessing.splitSpread(spread, gutterX: gutter) : [spread]
                 notes.append("\(pages.count) page\(pages.count == 1 ? "" : "s")")
             }
         case .flat:
             pages = try sheet()
+        case .raw:
+            return Output(pages: [firstShot], notes: ["photo as taken"], warnings: [])
         }
         if o.removeFingers {
             var n = 0
