@@ -140,8 +140,19 @@ the folder, so a moved run still opens. Older manifests (only the capture array)
 files; a capture whose listed page files are gone is processed again; a capture with no listed pages was removed by
 the user and stays removed. The run folder is made on the first scan (no empty folder per launch).
 
+## Scale on T2 in a book (2026-12-03, run 093106Z scans 1+2, no text lines)
+Dot grid (5 mm, complete rows of 35 and columns of 48 dots): row lengths vary 0.8-1.1 % peak to peak, columns
+0.1-0.3 %, rows bend ~3 px. Dot spacing along a row is within ±2 % over the page, but the last 3-4 dot columns
+before the gutter (the steep part just before the crease) are 3-14 % too close. Tried without effect, so not kept:
+- Per-line gain `laserGain + slope x (centre - line) / cameraHeight` (a raised point also moves away from the centre
+  by perspective): slope 0 is best; ±0.5 to ±2 bend the rows (up to 40-150 px) and spread the lengths. One gain fits.
+- Local straight-line fit instead of the ±20-column average for the height (keeps the slope at the gutter end).
+- Outlier test on the laser line against a 15-column median as well as the 61-column one (keeps the tip of the V).
+Gain 0.65 squeezes the gutter columns slightly less than 0.75 and 0.85: the height there still comes out low.
+Next: compare the measured height near the gutter with the height the dot spacing in the photo needs.
+
 ## Open
-- Local scale errors near the page's outer edge (see step 9); per-line laser gain from T2 on a book.
+- Squeezed strip before the gutter (above); local scale errors near the outer edge (see step 9).
 - Verify the 4:3 preview mapping and the laser frame pick in the app (first scan with the new build).
 - The CZUR still protocol (0x17 still size, 0x0b/0x0d) is still unused: stills come from the largest AVFoundation format.
 - Laser data selector 0x18 (`aura watch` showed it changing during streaming): unknown; the camera-based method works.
