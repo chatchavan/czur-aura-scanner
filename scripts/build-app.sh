@@ -16,7 +16,7 @@ BIN="$BIN_DIR/AuraScanner"
 # camera access again.
 mkdir -p build
 HASH_FILE="build/.app-hash"
-NEW_HASH="$(shasum -a 256 "$BIN" "$BIN_DIR/aura" scripts/Info.plist | shasum -a 256 | cut -d' ' -f1)"
+NEW_HASH="$(shasum -a 256 "$BIN" "$BIN_DIR/aura" scripts/Info.plist scripts/AppIcon.icns | shasum -a 256 | cut -d' ' -f1)"
 if [[ -d "$APP" && -f "$HASH_FILE" && "$(cat "$HASH_FILE")" == "$NEW_HASH" ]]; then
   echo "App unchanged: $APP"
 else
@@ -26,6 +26,7 @@ else
   cp "$BIN" "$NEW/Contents/MacOS/AuraScanner"
   cp "$BIN_DIR/aura" "$NEW/Contents/Helpers/aura"     # the CLI, signed with the app
   cp scripts/Info.plist "$NEW/Contents/Info.plist"
+  cp scripts/AppIcon.icns "$NEW/Contents/Resources/AppIcon.icns"   # regenerate with: swift scripts/make-icon.swift scripts/AppIcon.icns
   codesign --force --sign - "$NEW/Contents/Helpers/aura"
   codesign --force --sign - "$NEW"
   rm -rf "$APP"
