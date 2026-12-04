@@ -242,7 +242,11 @@ public enum LaserLines {
     /// every vertical jump between consecutive segments costs `jumpCost` columns per pixel: a real step (the book's
     /// edge, the gutter) is paid back by the long page behind it, a detour onto a red outline in an illustration
     /// (two jumps for a short piece) is not.
-    static func bestChain(_ segs: [Segment], jumpCost: Double = 1, overlap: Int = 5) -> [Segment] {
+    /// `overlap`: columns two consecutive segments may share. At the bottom of the gutter the dive and the other page's
+    /// rise meet in a V and overlap by a few columns once the frame is turned upright; with 5 the dive was dropped and
+    /// bridged straight, which made the page's dive into the gutter too shallow (T2 on a book, 2026-12-04). Shared
+    /// columns count once.
+    static func bestChain(_ segs: [Segment], jumpCost: Double = 1, overlap: Int = 20) -> [Segment] {
         guard segs.count > 1 else { return segs }
         let s = segs.sorted { $0.xs.first! < $1.xs.first! }
         var score = [Double](repeating: 0, count: s.count), prev = [Int](repeating: -1, count: s.count)
@@ -255,7 +259,8 @@ public enum LaserLines {
                 let gap = Double(max(0, s[i].xs.first! - s[j].xs.last!))
                 // a gap may hide a slope: only the part of the jump steeper than 1:2 over the gap counts
                 let jump = max(0, abs(b - a) - gap * 0.5)
-                let v = score[j] + width - jumpCost * jump
+                let shared = Double(max(0, s[j].xs.last! - s[i].xs.first! + 1))
+                let v = score[j] + width - shared - jumpCost * jump
                 if v > score[i] { score[i] = v; prev[i] = j }
             }
         }

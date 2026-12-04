@@ -34,8 +34,9 @@ Measured on the Aura with the printed test pages (`Sample/targets/`); raw data i
 3. Per line, the segments form one left-to-right chain: the chain covering the most columns, where each vertical jump
    costs one column per pixel (beyond a 1:2 slope over the gap). A real step (book edge, gutter) pays off; a detour
    onto a red outline in a picture does not (magazine scan: the middle line had jumped 70 px onto a pink book
-   outline and stretched single letters). Median filter, outliers out; columns without samples are interpolated.
-4. Height z = displacement / (px per mm) / `laserGain` (0.75), only where the line lies on the page.
+   outline and stretched single letters). Consecutive segments may share up to 20 columns (counted once): at the
+   bottom of the gutter the dive and the other page's rise meet in a V, and with 5 the dive was dropped and bridged. Median filter, outliers out; columns without samples are interpolated.
+4. Height z = displacement / (px per mm) / `laserGain` (0.60), only where the line lies on the page.
    Where the laser is not seen between the outermost measured point and the page edge, the displacement continues
    the trend of the last 40 measured columns (never rising, never below the mat) up to the page edge
    (`extendToPageEdges`). The line used to be bridged straight to the mat beyond the edge, so the height fell to zero
@@ -45,7 +46,7 @@ Measured on the Aura with the printed test pages (`Sample/targets/`); raw data i
    the perspective turned into word-sized jumps of the lines below the lowest laser line.
 5. Height field: linear in y between the three lines, constant outside (continuing the trend of the last two lines
    made T3/T4 worse), box blur.
-6. Perspective removal with camera height `cameraHeight` (260 mm): q = c + (p - c)(1 - z/H).
+6. Perspective removal with camera height `cameraHeight` (350 mm): q = c + (p - c)(1 - z/H).
 7. Unrolling: u = arc length along each row of (q_x, z), measured from one gutter column for all rows (from the frame
    centre, the varying arc over the gutter wall sheared the far page edge; per-row gutter columns tore the page); v = q_y. Inverted row by row, then column by column,
    sampled from the full-resolution still.
@@ -80,7 +81,7 @@ grouped into blobs; a blob over 1 % of the frame with less than 20 % deep red is
 ~750. From `ScanProcessor.redPrintingLimit` (60) the app shows an orange warning and plays a sound: "move the book
 up or down a little and scan again"; the pages are still kept. Fewer than 3 lines found also warns.
 
-`laserGain` and `cameraHeight` were fitted on T3/T4 in a book (grid search: text-line sharpness, crosshair spacing
+Superseded 2026-12-04 by the T2 fit (0.60 / 350, see "Scale on T2 in a book"). Earlier: `laserGain` and `cameraHeight` were fitted on T3/T4 in a book (grid search: text-line sharpness, crosshair spacing
 176 mm). Refit 2026-12-03 on the app's 4:3 scan and the older 16:9 one: the text-line fan (tilt range over 8 bands
 of rows per page) is lowest along gain 0.75 / height 260 (sum over both pages 1.65 and 1.45, against 2.15 and 1.9 at
 300 mm). About 0.8° of fan per page remains that these two constants do not explain. On the flattened T3 page the top crosshairs measure about 176.7 mm (printed 176.0). Text lines on T3/T4
@@ -140,19 +141,28 @@ the folder, so a moved run still opens. Older manifests (only the capture array)
 files; a capture whose listed page files are gone is processed again; a capture with no listed pages was removed by
 the user and stays removed. The run folder is made on the first scan (no empty folder per launch).
 
-## Scale on T2 in a book (2026-12-03, run 093106Z scans 1+2, no text lines)
-Dot grid (5 mm, complete rows of 35 and columns of 48 dots): row lengths vary 0.8-1.1 % peak to peak, columns
-0.1-0.3 %, rows bend ~3 px. Dot spacing along a row is within ±2 % over the page, but the last 3-4 dot columns
-before the gutter (the steep part just before the crease) are 3-14 % too close. Tried without effect, so not kept:
-- Per-line gain `laserGain + slope x (centre - line) / cameraHeight` (a raised point also moves away from the centre
-  by perspective): slope 0 is best; ±0.5 to ±2 bend the rows (up to 40-150 px) and spread the lengths. One gain fits.
-- Local straight-line fit instead of the ±20-column average for the height (keeps the slope at the gutter end).
-- Outlier test on the laser line against a 15-column median as well as the 61-column one (keeps the tip of the V).
-Gain 0.65 squeezes the gutter columns slightly less than 0.75 and 0.85: the height there still comes out low.
-Next: compare the measured height near the gutter with the height the dot spacing in the photo needs.
+## Scale on T2 in a book (2026-12-03/04, run 093106Z scans 1+2)
+Dot grid (5 mm, complete rows of 35 and columns of 48 dots). With gain 0.75 / height 260: spacing along a row within
+±2 % over the page, but the last 3-4 dot columns before the gutter 3-14 % too close (spacing profile 7.4 % and
+11.1 % peak to peak). In 3-D, using the flattener's height field, each 5 mm step came out 4.3-4.6 mm there: the
+height fell only ~73 % as steeply as the dots need. Two causes:
+- Scale of the height: 0.75 / 260 was fitted on text-line straightness, which hardly depends on the absolute height.
+  Fitting gain and camera height so that every dot step is 5 mm in 3-D (with a free overall scale for the printer):
+  0.60 / 350 (rms 0.110 -> 0.090 mm). Text pages score the same (tilt and bow over 12 T3/T4 pages); 350 mm matches
+  a ~70° lens for the 484 mm field, 260 mm would need ~86°.
+- Scan 2 (book turned 1.6° upright): the dive into the gutter was a segment of its own that overlapped the other
+  page's segment by 7 columns; the chain allowed 5, dropped the dive and bridged 85 columns straight.
+After both: spacing profile 3.0 % and 4.0 %, the gutter columns -1/-2 %; text-line tilt spread over 12 T3/T4 pages
+12.3° -> 9.4° (summed). Tried and not kept:
+- Per-line gain `laserGain + slope x (centre - line) / cameraHeight` (perspective term): slope 0 is best at every
+  setting from -2 to +2.
+- Local straight-line fit instead of the ±20-column average for the height: no effect.
+- Outlier test on the laser line against a 15-column median as well as the 61-column one: kept more of the V, but
+  also kept noise of the faint laser on the outer page, which enlarged the words next to the gutter and waved the
+  outer edge on the 2026-12-03 right pages.
 
 ## Open
-- Squeezed strip before the gutter (above); local scale errors near the outer edge (see step 9).
+- Local scale errors near the outer edge (see step 9); refit gain/height with T2 on a second book (right page too).
 - Verify the 4:3 preview mapping and the laser frame pick in the app (first scan with the new build).
 - The CZUR still protocol (0x17 still size, 0x0b/0x0d) is still unused: stills come from the largest AVFoundation format.
 - Laser data selector 0x18 (`aura watch` showed it changing during streaming): unknown; the camera-based method works.

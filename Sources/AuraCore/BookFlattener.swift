@@ -6,10 +6,13 @@ public struct AuraGeometry: Sendable, Equatable {
     /// Pixels per millimetre on the mat in the full-resolution still (4320x3240): 8.92 measured on flat A4 sheets.
     public var stillPxPerMM = 8.92
     /// Laser triangulation: height (mm) = displacement (mm on the mat) / laserGain.
-    public var laserGain = 0.75
-    /// Camera height above the mat (mm), for the perspective of raised pages. 260 fits best on T3/T4 with both the
-    /// 16:9 and the 4:3 preview (text-line fan over the page height, 2026-12-03); a fitted value, not a measured one.
-    public var cameraHeight = 260.0
+    public var laserGain = 0.60
+    /// Camera height above the mat (mm), for the perspective of raised pages. Fitted with `laserGain` on T2 (5 mm dot
+    /// grid) on a book so that every dot step is 5 mm in 3-D (2026-12-04): 0.60 / 350 against 0.75 / 260 before, which
+    /// was fitted on text-line straightness and made the page's dive into the gutter ~27 % too shallow (the dots there
+    /// came out 3-14 % too close). Text pages score the same with both. 350 mm also matches a ~70° lens for the
+    /// 484 mm wide field.
+    public var cameraHeight = 350.0
     /// Where each laser line meets the flat mat in a 4:3 preview frame scaled to 1536x1152 (slope, intercept): a device
     /// constant, the same in all nine scans with both mat ends visible (2026-12-03, within 0.5 px). Detecting it per
     /// scan failed when the book covered the mat ends: the line on a page edge was taken for the mat (6 px too high)
