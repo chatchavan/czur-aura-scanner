@@ -21,6 +21,16 @@ enum Snapshot {
             render(ContentView(model: model), to: dir.appendingPathComponent("4-run.png"))
             print("opened: \(model.captures.count) captures, \(model.pages.count) pages, " +
                   "\(model.pages.filter { $0.thumbnail != nil }.count) thumbnails, dpi \(Set(model.pages.map(\.dpi)))")
+            // scanning: a raw capture stands in for the live picture (README screenshot)
+            if let c = model.captures.first, let still = try? PageEditor.loadImage(c.still) {
+                model.liveStandIn = still
+                model.usbConnected = true
+                model.select(nil)
+                model.status = "Ready. Press the foot pedal or Space to scan."
+                render(ContentView(model: model), to: dir.appendingPathComponent("0-scanning.png"))
+                model.liveStandIn = nil
+                if let first = model.pages.first { model.select(first.id) }
+            }
             // several pages selected, one excluded from export (changes the run folder: render a copy)
             if model.pages.count >= 3 {
                 model.click(model.pages[2].id, modifiers: .shift)

@@ -63,7 +63,7 @@ struct ContentView: View {
             // Space scans from anywhere in the window (also when a page is shown)
             Button("Scan") { Task { await model.scan() } }
                 .keyboardShortcut(.space, modifiers: [])
-                .disabled(model.session == nil || model.busy)
+                .disabled(!model.canScan)
                 .opacity(0)
         }
         .onAppear {
@@ -101,6 +101,8 @@ struct MainArea: View {
         if model.selection == nil {
             if let s = model.session {
                 LivePreview(session: s.session)
+            } else if let still = model.liveStandIn {
+                Image(decorative: still, scale: 1).resizable().aspectRatio(contentMode: .fit)
             } else {
                 message(title: model.permissionDenied ? "Camera access is off" : model.usbConnected ? "Waiting for the scanner's camera…" : "Scanner not connected",
                         text: model.permissionDenied
@@ -148,6 +150,9 @@ struct LiveTile: View {
                 RoundedRectangle(cornerRadius: 4).fill(Color(white: 0.17))
                 if let s = model.session {
                     LivePreview(session: s.session).clipShape(RoundedRectangle(cornerRadius: 4))
+                } else if let still = model.liveStandIn {
+                    Image(decorative: still, scale: 1).resizable().aspectRatio(contentMode: .fill)
+                        .frame(width: 76, height: 58).clipShape(RoundedRectangle(cornerRadius: 4))
                 } else {
                     Image(systemName: "video.slash").font(.system(size: 20)).foregroundStyle(Color(white: 0.8))
                 }
@@ -352,7 +357,7 @@ struct ScanInspector: View {
             }
             .controlSize(.large)
             .buttonStyle(.borderedProminent)
-            .disabled(model.session == nil || model.busy)
+            .disabled(!model.canScan)
             Text("You can also press the foot pedal to scan.").font(.caption).foregroundStyle(.secondary)
         }
     }

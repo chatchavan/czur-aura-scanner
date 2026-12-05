@@ -117,6 +117,9 @@ final class AppModel {
     var formatText = ""
     var permissionDenied = false
     var session: CameraSession?
+    /// Snapshot mode only: a still shown where the live picture goes (README screenshots without a camera).
+    var liveStandIn: CGImage?
+    var canScan: Bool { (session != nil || liveStandIn != nil) && !busy }
 
     // Work
     var mode: ScanMode = .book { didSet { firstShot = nil } }
