@@ -26,7 +26,7 @@ sheets work on the recorded scans (`docs-dev/flattening.md`). First in-app run o
 - `Sources/AuraCore`: copied from SnapScan (Bitmap, PDFWriter, TextRecognizer, Orientation, Deskew, PaperWhitener,
   FileNamePattern, ScanLog -> `~/Library/Logs/AuraScanner/aura.log`) + `PageEditor` (non-destructive adjustments: turn,
   straighten, crop, brightness/contrast) and `PageExporter` (PDF with OCR layer, PNGs), `TextLines` (straightens flattened pages along printed text lines and user-marked cues; `AURA_DEBUG_TEXT=1` prints the lines).
-- `Sources/AuraApp`: SwiftUI window app (`AppModel`, `Views`, `Snapshot`). Raw captures in
+- `Sources/AuraApp`: SwiftUI window app (`AppModel`, `Views`, `Snapshot`); layout and UI decisions in `docs-dev/ui-design.md`. Raw captures in
   `~/Library/Application Support/AuraScanner/captures/<run>/` with `captures.json` (captures, pages, edits): File >
   Open Run reopens a run. `--snapshot <dir> --sample <run folder>` renders a reopened run.
 - `Sources/aura`: CLI.

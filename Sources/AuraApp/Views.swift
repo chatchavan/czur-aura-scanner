@@ -4,6 +4,9 @@ import AuraDevice
 import AVFoundation
 import SwiftUI
 
+// Layout (docs-dev/ui-design.md): the big view (live picture or the selected page) with the inspector on its right;
+// below them the Live tile and the page strip (All / None / Export); the status bar at the bottom.
+
 /// Live camera picture (AVCaptureVideoPreviewLayer).
 struct LivePreview: NSViewRepresentable {
     let session: AVCaptureSession
@@ -24,240 +27,463 @@ struct LivePreview: NSViewRepresentable {
 
 struct ContentView: View {
     @Bindable var model: AppModel
-    /// Show the live picture (true) or the selected page (false).
-    @State private var showLive = true
+    @State private var flagsMonitor: Any?
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 0) {
-                mainArea
+                MainArea(model: model)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .background(Color.black)
                 Divider()
-                Sidebar(model: model, showLive: $showLive)
-                    .frame(width: 280)
+                Group {
+                    if model.selection == nil {
+                        ScanInspector(model: model)
+                    } else {
+                        PageInspector(model: model)
+                    }
+                }
+                .frame(width: 300)
+                .frame(maxHeight: .infinity)
+                .background(.background)
             }
             Divider()
-            PageStrip(model: model, showLive: $showLive)
-                .frame(height: 132)
+            HStack(spacing: 0) {
+                LiveTile(model: model)
+                    .frame(width: 104)
+                Divider()
+                PageStrip(model: model)
+            }
+            .frame(height: 112)
+            .background(.background.secondary)
             StatusBar(model: model)
         }
-        .frame(minWidth: 900, minHeight: 620)
-        .onChange(of: model.selection) { _, new in if new != nil { showLive = false } }
+        .frame(minWidth: 1000, minHeight: 680)
+        .background {
+            // Space scans from anywhere in the window (also when a page is shown)
+            Button("Scan") { Task { await model.scan() } }
+                .keyboardShortcut(.space, modifiers: [])
+                .disabled(model.session == nil || model.busy)
+                .opacity(0)
+        }
+        .onAppear {
+            // ⌥ held: briefly show the original photo of the selected page
+            flagsMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { e in
+                model.optionHeld = e.modifierFlags.contains(.option)
+                return e
+            }
+        }
+        .onDisappear { if let m = flagsMonitor { NSEvent.removeMonitor(m) } }
+        .alert(removalTitle, isPresented: Binding(get: { model.pendingRemoval != nil },
+                                                  set: { if !$0 { model.pendingRemoval = nil } })) {
+            Button("Remove", role: .destructive) {
+                if let ids = model.pendingRemoval { model.removePages(ids) }
+                model.pendingRemoval = nil
+            }
+            Button("Cancel", role: .cancel) { model.pendingRemoval = nil }
+        } message: {
+            Text("Their images are moved to the Trash. This can't be undone in Aura Scanner.")
+        }
     }
 
-    @ViewBuilder private var mainArea: some View {
-        if let s = model.session, showLive || model.selection == nil {
-            LivePreview(session: s.session)
-        } else if model.selection == nil {
-            placeholder(model.permissionDenied ? "Camera access is off" : "No scanner camera", system: "camera")
+    private var removalTitle: String {
+        let n = model.pendingRemoval?.count ?? 0
+        return n == 1 ? "Remove this page?" : "Remove \(n) pages?"
+    }
+}
+
+// MARK: - Big view
+
+struct MainArea: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        if model.selection == nil {
+            if let s = model.session {
+                LivePreview(session: s.session)
+            } else {
+                message(title: model.permissionDenied ? "Camera access is off" : model.usbConnected ? "Waiting for the scanner's camera…" : "Scanner not connected",
+                        text: model.permissionDenied
+                            ? "Turn on Aura Scanner in System Settings › Privacy & Security › Camera."
+                            : "Connect the CZUR Aura by USB and switch it to scanner mode (short press on the knob). The live picture appears here when it is ready.")
+            }
         } else if let img = model.selectedPreview {
             Image(decorative: img, scale: 1)
                 .resizable()
                 .aspectRatio(contentMode: .fit)
-                .overlay { CropOverlay(crop: model.selectedCrop) }
                 .overlay {
-                    if model.previewIsOriginal, let c = model.selectedCapture {
-                        CueOverlay(cues: c.options.cues, pending: model.pendingCue, marking: model.markingCues) { model.addCuePoint($0) }
+                    if model.previewIsOriginal {
+                        if model.markingCues, let c = model.selectedCapture {
+                            CueEditor(model: model, cues: c.options.cues)
+                        }
+                    } else {
+                        CropEditor(model: model)
                     }
                 }
-                .padding(12)
+                .padding(16)
         } else {
-            placeholder("No page selected", system: "doc")
+            ProgressView().controlSize(.small)
         }
     }
 
-    private func placeholder(_ text: String, system: String) -> some View {
-        VStack(spacing: 10) {
-            Image(systemName: system).font(.system(size: 42)).foregroundStyle(.secondary)
-            Text(text).foregroundStyle(.secondary)
+    private func message(title: String, text: String) -> some View {
+        VStack(spacing: 8) {
+            Text(title).font(.title3.weight(.semibold))
+            Text(text).font(.callout).multilineTextAlignment(.center).frame(maxWidth: 380)
+        }
+        .foregroundStyle(.white.opacity(0.85))
+        .padding()
+    }
+}
+
+// MARK: - Live tile and page strip
+
+struct LiveTile: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        let live = model.selection == nil
+        VStack(spacing: 5) {
+            ZStack {
+                RoundedRectangle(cornerRadius: 4).fill(Color(white: 0.17))
+                if let s = model.session {
+                    LivePreview(session: s.session).clipShape(RoundedRectangle(cornerRadius: 4))
+                } else {
+                    Image(systemName: "video.slash").font(.system(size: 20)).foregroundStyle(Color(white: 0.8))
+                }
+            }
+            .frame(width: 76, height: 58)
+            .overlay(RoundedRectangle(cornerRadius: 5).stroke(live ? Color.accentColor : Color.secondary.opacity(0.4),
+                                                               lineWidth: live ? 3 : 1).padding(-2))
+            Text("Live").font(.caption)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { model.selectNone() }
+        .help(model.session == nil ? "Live picture: scanner not connected" : "Live picture")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(model.session == nil ? "Live picture, scanner not connected" : "Live picture")
+        .accessibilityAddTraits(live ? [.isButton, .isSelected] : .isButton)
+    }
+}
+
+struct PageStrip: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        HStack(spacing: 12) {
+            ScrollView(.horizontal) {
+                LazyHStack(spacing: 12) {
+                    if model.pages.isEmpty {
+                        Text("Scanned pages appear here.").foregroundStyle(.secondary).padding(.leading, 4)
+                    }
+                    ForEach(Array(model.pages.enumerated()), id: \.element.id) { i, page in
+                        Thumbnail(model: model, page: page, number: i + 1)
+                    }
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 8)
+            }
+            VStack(spacing: 8) {
+                HStack(spacing: 6) {
+                    Button { model.selectAll() } label: { Text("All").frame(maxWidth: .infinity) }
+                        .help("Select all pages")
+                    Button { model.selectNone() } label: { Text("None").frame(maxWidth: .infinity) }
+                        .help("Clear the selection")
+                }
+                .disabled(model.pages.isEmpty)
+                ExportMenu(model: model)
+            }
+            .frame(width: 150)
+            .padding(.trailing, 12)
         }
     }
 }
 
-struct Sidebar: View {
+struct Thumbnail: View {
     @Bindable var model: AppModel
-    @Binding var showLive: Bool
+    let page: ScannedPage
+    let number: Int
+
+    var body: some View {
+        let selected = model.selectedIDs.contains(page.id)
+        VStack(spacing: 3) {
+            Group {
+                if let t = page.thumbnail {
+                    Image(decorative: t, scale: 1).resizable().aspectRatio(contentMode: .fit)
+                } else {
+                    Rectangle().fill(.quaternary).aspectRatio(0.72, contentMode: .fit)
+                }
+            }
+            .frame(maxWidth: 110, maxHeight: 74)
+            .overlay {
+                if page.excluded {
+                    ZStack {
+                        Color.black.opacity(0.45)
+                        Image(systemName: "xmark").font(.system(size: 22, weight: .bold)).foregroundStyle(.white)
+                    }
+                }
+            }
+            .overlay(RoundedRectangle(cornerRadius: 3)
+                .stroke(selected ? Color.accentColor : Color.secondary.opacity(0.35), lineWidth: selected ? 3 : 1)
+                .padding(selected ? -2 : 0))
+            Text("\(number)").font(.caption2).foregroundStyle(.secondary)
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { model.click(page.id, modifiers: NSEvent.modifierFlags) }
+        .contextMenu { menu }
+        .help(page.excluded ? "Page \(number) (excluded from export)" : "Page \(number)")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(page.excluded ? "Page \(number), excluded from export" : "Page \(number)")
+        .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+    }
+
+    @ViewBuilder private var menu: some View {
+        let ids = model.targets(for: page.id)
+        let n = ids.count
+        let pagesText = n == 1 ? "Page" : "\(n) Pages"
+        let allExcluded = model.pages.filter { ids.contains($0.id) }.allSatisfy(\.excluded)
+        Button("Copy Adjustments") { model.select(page.id); model.copyAdjustments() }
+            .disabled(page.captureID == nil && page.adjustments.isIdentity)
+        Button("Paste Adjustments to \(pagesText)") { model.pasteAdjustments(to: ids) }
+            .disabled(model.copied == nil)
+        Divider()
+        Button("Move Left") { model.move(page.id, by: -1) }.disabled(number == 1)
+        Button("Move Right") { model.move(page.id, by: 1) }.disabled(number == model.pages.count)
+        Divider()
+        if allExcluded {
+            Button("Include \(pagesText) in Export") { model.setExcluded(ids, false) }
+        } else {
+            Button("Exclude \(pagesText) from Export") { model.setExcluded(ids, true) }
+        }
+        Button("Remove \(pagesText)…", role: .destructive) { model.pendingRemoval = ids }
+    }
+}
+
+struct ExportMenu: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        let n = model.exportPages.count
+        Menu {
+            Section(model.selectedIDs.isEmpty ? "Export all \(n) page\(n == 1 ? "" : "s") as"
+                                              : "Export \(n) selected page\(n == 1 ? "" : "s") as") {
+                Button("PDF…") { model.exportPDF(ocr: false) }
+                Button("PDF with OCR…") { model.exportPDF(ocr: true) }
+                Button("PNG…") { model.exportPNGs() }
+            }
+        } label: {
+            Text("Export").fontWeight(.semibold).frame(maxWidth: .infinity)
+        }
+        .disabled(n == 0 || model.busy)
+        .help(model.selectedIDs.isEmpty ? "Export all pages (excluded pages are left out)"
+                                        : "Export the selected pages (excluded pages are left out)")
+    }
+}
+
+// MARK: - Inspector: live picture
+
+struct ScanInspector: View {
+    @Bindable var model: AppModel
+
+    var body: some View {
+        let waiting = model.waitingForSecondShot
+        VStack(alignment: .leading, spacing: 18) {
+            Text("Scan options").font(.title3.weight(.semibold))
+            Picker("Scan mode:", selection: $model.mode) {
+                ForEach(ScanMode.allCases) { Text($0.rawValue).tag($0) }
+            }
+            .pickerStyle(.radioGroup)
+            .horizontalRadioGroupLayout()
+            .disabled(waiting)
+
+            if waiting {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("Shot 1 of 2 taken").font(.callout.weight(.semibold))
+                    Text("Move your fingers to other places on the page, then scan again.").font(.callout)
+                }
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(10)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.orange.opacity(0.6)))
+                scanButton(title: "Scan Shot 2")
+                Button("Discard Shot 1") { model.discardFirstShot() }
+                    .buttonStyle(.link).font(.callout)
+                    .disabled(model.busy)
+                twoShots.disabled(true)
+            } else {
+                twoShots
+                scanButton(title: "Scan")
+            }
+            if let w = model.warning {
+                Label(w, systemImage: "exclamationmark.triangle.fill")
+                    .font(.callout).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 0)
+            VStack(alignment: .leading, spacing: 6) {
+                Button("Open Earlier Run…") { model.chooseRun() }
+                    .disabled(model.busy)
+                    .help("Opens the scans of an earlier run with their pages and edits (File › Open Earlier Run…)")
+                Button("Show Captures in Finder") { model.showCaptures() }
+                    .help("Raw captures (capture-NNN.png), laser frames (laser-NNN.jpg) and processed pages (page-NNN-k.png) of this run")
+            }
+            .buttonStyle(.link)
+            .font(.callout)
+        }
+        .padding(16)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    private var twoShots: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Toggle("Two shots per page", isOn: $model.twoShots)
+            Text("Takes each page twice: move your fingers between the shots. The second shot fills in what your fingers cover in the first.")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.leading, 20)
+        }
+    }
+
+    private func scanButton(title: String) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button { Task { await model.scan() } } label: {
+                Text(title).frame(maxWidth: .infinity)
+            }
+            .controlSize(.large)
+            .buttonStyle(.borderedProminent)
+            .disabled(model.session == nil || model.busy)
+            Text("You can also press the foot pedal to scan.").font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}
+
+// MARK: - Inspector: scanned page
+
+struct PageInspector: View {
+    @Bindable var model: AppModel
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                GroupBox("Scanner") {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Label(model.usbConnected ? "Aura connected" : "Aura not connected",
-                              systemImage: model.usbConnected ? "checkmark.circle.fill" : "xmark.circle")
-                            .foregroundStyle(model.usbConnected ? .green : .secondary)
-                        if let name = model.cameraName {
-                            Text("\(name): \(model.formatText)").font(.caption).foregroundStyle(.secondary)
-                        }
-                        Text(model.pedalPresses == 0 ? "Foot pedal: press to scan" : "Foot pedal: \(model.pedalPresses) press\(model.pedalPresses == 1 ? "" : "es")").font(.caption).foregroundStyle(.secondary)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+            VStack(alignment: .leading, spacing: 18) {
+                Text("Processing").font(.title3.weight(.semibold))
+                if let c = model.selectedCapture {
+                    scanSection(c)
+                    straightenSection(c)
+                } else {
+                    angleOnly
                 }
-
-                GroupBox("Scan") {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Picker("Mode", selection: $model.mode) {
-                            ForEach(ScanMode.allCases) { Text($0.rawValue).tag($0) }
-                        }
-                        .pickerStyle(.segmented)
-                        .labelsHidden()
-                        Text(model.mode == .book
-                             ? "Open book on the black mat, spine under the middle line."
-                             : "Sheets on the black mat, one at a time or several.")
-                            .font(.caption).foregroundStyle(.secondary)
-                        Button {
-                            showLive = true
-                            Task { await model.scan() }
-                        } label: {
-                            Label("Scan", systemImage: "camera.shutter.button").frame(maxWidth: .infinity)
-                        }
-                        .controlSize(.large)
-                        .buttonStyle(.borderedProminent)
-                        .keyboardShortcut(.space, modifiers: [])
-                        .disabled(model.session == nil || model.busy)
-                        if let w = model.warning {
-                            Label(w, systemImage: "exclamationmark.triangle.fill")
-                                .font(.callout).foregroundStyle(.orange)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                        Toggle("Remove fingers", isOn: $model.removeFingers)
-                        Toggle("Two shots per page (move fingers)", isOn: $model.twoShots)
-                            .help("Scan each page twice with your fingers in different places; the second shot fills in what the fingers cover.")
-                        if model.waitingForSecondShot {
-                            Text("Move your fingers, then scan again for shot 2.").font(.caption).foregroundStyle(.orange)
-                        }
-                        Toggle("Show live picture", isOn: $showLive)
-                        Button("Open Earlier Run…") { model.chooseRun() }
-                            .buttonStyle(.link).font(.caption)
-                            .disabled(model.busy)
-                            .help("Opens the scans of an earlier run with their pages and edits (File > Open Recent Run)")
-                        Button("Show Captures in Finder") { model.showCaptures() }
-                            .buttonStyle(.link).font(.caption)
-                            .help("Raw captures (capture-NNN.png), laser frames (laser-NNN.jpg) and processed pages (page-NNN-k.png) of this run")
-                    }
+                adjustSection
+                if let c = model.selectedCapture, !c.notes.isEmpty {
+                    Text(c.notes.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-
-                if model.selectedCapture != nil {
-                    ProcessPanel(model: model)
-                }
-                if model.selectedIndex != nil {
-                    AdjustPanel(model: model)
-                }
-
-                GroupBox("Export") {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Toggle("Recognize text (OCR)", isOn: $model.ocr)
-                        HStack {
-                            Button("PDF…") { model.exportPDF() }
-                            Button("PNG…") { model.exportPNGs() }
-                        }
-                        .disabled(model.pages.isEmpty || model.busy)
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                VStack(alignment: .leading, spacing: 4) {
+                    Button("Copy Adjustments") { model.copyAdjustments() }
+                    Text("Select thumbnails and right-click to paste adjustments.")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .padding(12)
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
-}
 
-/// How the selected page's capture is processed; changing anything processes the raw photos again.
-struct ProcessPanel: View {
-    @Bindable var model: AppModel
-
-    private func toggle(_ title: String, _ kp: WritableKeyPath<CaptureOptions, Bool>, help: String) -> some View {
+    private func optionToggle(_ title: String, _ kp: WritableKeyPath<CaptureOptions, Bool>, help: String) -> some View {
         Toggle(title, isOn: Binding(get: { model.selectedCapture?.options[keyPath: kp] ?? false },
                                     set: { v in model.updateCaptureOptions { $0[keyPath: kp] = v } }))
             .help(help)
     }
 
-    var body: some View {
-        if let c = model.selectedCapture {
-            GroupBox {
-                VStack(alignment: .leading, spacing: 8) {
-                    Picker("Process as", selection: Binding(get: { c.options.mode },
-                                                            set: { m in model.updateCaptureOptions { $0.mode = m } })) {
-                        Text("Book").tag(ScanProcessor.Mode.book)
-                        Text("Single sheet").tag(ScanProcessor.Mode.flat)
-                        Text("Photo as taken").tag(ScanProcessor.Mode.raw)
-                    }
-                    if c.options.mode == .book {
-                        toggle("Flatten curved pages", \.flatten, help: "Use the laser lines to unroll the curved pages")
-                            .disabled(c.laser == nil)
-                        toggle("Straighten text lines", \.straightenText, help: "After flattening, make the printed text lines straight and level, and the left margin vertical")
-                            .disabled(c.laser == nil || !c.options.flatten)
-                        toggle("Split into two pages", \.split, help: "Cut the spread at the gutter")
-                    }
-                    if c.options.mode != .raw {
-                        toggle("Remove fingers", \.removeFingers, help: "Paint over fingers at the page edges")
-                        toggle("Straighten", \.straighten, help: "Turn the page so the text lines are level")
-                        if c.second != nil {
-                            toggle("Fill fingers from 2nd shot", \.useSecondShot, help: "Use the second photo where the first shows fingers")
-                        }
-                    }
-                    if c.options.mode == .book && c.laser == nil {
-                        Text("No laser frame for this scan: pages are not flattened.").font(.caption).foregroundStyle(.secondary)
-                    }
-                    if c.options.mode == .book && c.options.flatten && c.laser != nil {
-                        if model.markingCues {
-                            VStack(alignment: .leading, spacing: 6) {
-                                Text("Click points exactly on an edge, rule or row that should be straight (3 or more where it curves; keep each line on one page), then Finish Line.")
-                                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                                HStack {
-                                    Button("Finish Line") { model.finishCue() }
-                                        .keyboardShortcut(.return, modifiers: [])
-                                        .disabled(model.pendingCue.count < 2)
-                                    Button("Undo") { model.removeLastCue() }
-                                        .keyboardShortcut("z", modifiers: .command)
-                                        .disabled(model.pendingCue.isEmpty && c.options.cues.isEmpty)
-                                }
-                                HStack {
-                                    Button("Clear All") { model.clearCues() }.disabled(c.options.cues.isEmpty && model.pendingCue.isEmpty)
-                                    Spacer()
-                                    Button("Done") { model.stopMarking() }.keyboardShortcut(.escape, modifiers: [])
-                                }
-                            }
-                        } else {
-                            HStack {
-                                Button("Mark Straight Lines…") { model.startMarking() }
-                                    .help("Mark lines on the photo that should come out straight (table rules, grids, page edges); useful where there is no text")
-                                if !c.options.cues.isEmpty {
-                                    Text("\(c.options.cues.count) marked").font(.caption).foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                    }
-                    Toggle("Show original photo", isOn: $model.showOriginal)
-                        .disabled(model.markingCues)
-                    ForEach(c.warnings, id: \.self) { w in
-                        Label(w, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                    if !c.notes.isEmpty {
-                        Text(c.notes.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            } label: {
-                HStack {
-                    Text("Scan \(c.number)")
-                    if model.processing.contains(c.id) { ProgressView().controlSize(.mini) }
-                }
+    private func header(_ title: String, busy: Bool = false) -> some View {
+        HStack(spacing: 6) {
+            Text(title).font(.headline)
+            if busy { ProgressView().controlSize(.mini) }
+        }
+    }
+
+    @ViewBuilder private func scanSection(_ c: Capture) -> some View {
+        let book = c.options.mode == .book, raw = c.options.mode == .raw
+        VStack(alignment: .leading, spacing: 8) {
+            header("Scan \(c.number)", busy: model.processing.contains(c.id))
+            Picker("Process as", selection: Binding(get: { c.options.mode },
+                                                    set: { m in model.updateCaptureOptions { $0.mode = m } })) {
+                Text("Book").tag(ScanProcessor.Mode.book)
+                Text("Single sheet").tag(ScanProcessor.Mode.flat)
+                Text("Original").tag(ScanProcessor.Mode.raw)
+            }
+            .pickerStyle(.radioGroup)
+            .horizontalRadioGroupLayout()
+            .labelsHidden()
+            .help("Original: the photo as taken. Hold ⌥ to briefly show the original.")
+            optionToggle("Flatten curved pages", \.flatten, help: "Use the laser lines to unroll the curved pages")
+                .disabled(!book || c.laser == nil)
+            optionToggle("Split into two pages", \.split, help: "Cut the spread at the gutter")
+                .disabled(!book)
+            optionToggle("Remove fingers", \.removeFingers, help: "Paint over fingers at the page edges")
+                .disabled(raw)
+            Toggle("Use the 2nd shot to remove finger",
+                   isOn: Binding(get: { c.second != nil && c.options.useSecondShot },
+                                 set: { v in model.updateCaptureOptions { $0.useSecondShot = v } }))
+                .help("Use the second photo where the first shows fingers")
+                .disabled(c.second == nil || raw)
+            if c.second == nil {
+                caption("No second shot for this scan.")
+            }
+            if book && c.laser == nil {
+                caption("No laser frame for this scan: pages are not flattened.")
+            }
+            ForEach(c.warnings, id: \.self) { w in
+                Label(w, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
-}
 
-struct AdjustPanel: View {
-    @Bindable var model: AppModel
+    @ViewBuilder private func straightenSection(_ c: Capture) -> some View {
+        let flattened = c.options.mode == .book && c.options.flatten && c.laser != nil
+        VStack(alignment: .leading, spacing: 8) {
+            header("Straighten")
+            optionToggle("Straighten text lines", \.straightenText,
+                         help: "After flattening, make the printed text lines straight and level, and the left margin vertical")
+                .disabled(!flattened)
+            optionToggle("Use marked lines", \.useCues, help: "Straighten along the lines you marked on the photo")
+                .disabled(!flattened)
+            HStack {
+                Button(model.markingCues ? "Done Marking" : "Mark Straight Lines…") {
+                    model.markingCues ? model.stopMarking() : model.startMarking()
+                }
+                .keyboardShortcut(model.markingCues ? .cancelAction : nil)
+                .help("Mark lines on the photo that should come out straight (table rules, grids, page edges); useful where there is no text")
+                .disabled(!flattened || !c.options.useCues)
+                if !c.options.cues.isEmpty {
+                    Text("\(c.options.cues.count) marked").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            .padding(.leading, 20)
+            if model.markingCues {
+                caption("Drag on the photo along an edge, rule or row that should be straight. Click a line to select it; click it again to add a bend and drag the points onto the curve. Delete removes the selected line.")
+                    .padding(.leading, 20)
+            }
+            optionToggle("Level the page", \.straighten, help: "Turn the page so the text lines are level")
+                .disabled(c.options.mode == .raw)
+            slider("Angle", adjustment(\.straightenDegrees), -15...15, "%.1f°")
+        }
+    }
+
+    private var angleOnly: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            header("Straighten")
+            slider("Angle", adjustment(\.straightenDegrees), -15...15, "%.1f°")
+        }
+    }
 
     private var a: PageAdjustments {
         model.selectedIndex.map { model.pages[$0].adjustments } ?? PageAdjustments()
     }
 
-    private func binding(_ kp: WritableKeyPath<PageAdjustments, Double>) -> Binding<Double> {
+    private func adjustment(_ kp: WritableKeyPath<PageAdjustments, Double>) -> Binding<Double> {
         Binding(get: { a[keyPath: kp] }, set: { v in model.updateAdjustments { $0[keyPath: kp] = v } })
     }
 
@@ -278,32 +504,36 @@ struct AdjustPanel: View {
             })
     }
 
-    var body: some View {
-        GroupBox("Adjust page") {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Button { model.updateAdjustments { $0.quarterTurns -= 1 } } label: { Image(systemName: "rotate.left") }
-                        .help("Turn left")
-                    Button { model.updateAdjustments { $0.quarterTurns += 1 } } label: { Image(systemName: "rotate.right") }
-                        .help("Turn right")
-                    Spacer()
-                    Button("Reset") { model.updateAdjustments { $0 = PageAdjustments() } }
-                        .disabled(a.isIdentity)
-                }
-                slider("Straighten", binding(\.straightenDegrees), -15...15, "%.1f°")
-                slider("Brightness", binding(\.brightness), -0.5...0.5, "%.2f")
-                slider("Contrast", binding(\.contrast), 0.5...2, "%.2f")
-                Text("Crop (inset %)").font(.caption).foregroundStyle(.secondary)
-                slider("Left", cropBinding(0), 0...45, "%.0f")
-                slider("Top", cropBinding(1), 0...45, "%.0f")
-                slider("Right", cropBinding(2), 0...45, "%.0f")
-                slider("Bottom", cropBinding(3), 0...45, "%.0f")
-                Button(role: .destructive) { model.deleteSelected() } label: {
-                    Label("Remove page", systemImage: "trash")
-                }
-                .keyboardShortcut(.delete, modifiers: [])
+    private var adjustSection: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Adjust page").font(.headline)
+                Spacer()
+                Button { model.updateAdjustments { $0.quarterTurns -= 1 } } label: { Image(systemName: "rotate.left") }
+                    .help("Turn left")
+                Button { model.updateAdjustments { $0.quarterTurns += 1 } } label: { Image(systemName: "rotate.right") }
+                    .help("Turn right")
+                Button("Reset") { model.updateAdjustments { $0 = PageAdjustments() } }
+                    .disabled(a.isIdentity)
             }
+            slider("Brightness", adjustment(\.brightness), -0.5...0.5, "%.2f")
+            slider("Contrast", adjustment(\.contrast), 0.5...2, "%.2f")
+            caption("Crop (inset %)")
+            slider("Left", cropBinding(0), 0...45, "%.0f")
+            slider("Top", cropBinding(1), 0...45, "%.0f")
+            slider("Right", cropBinding(2), 0...45, "%.0f")
+            slider("Bottom", cropBinding(3), 0...45, "%.0f")
+            Button(role: .destructive) {
+                if let id = model.selection { model.pendingRemoval = [id] }
+            } label: {
+                Text("Remove Page…").foregroundStyle(.red)
+            }
+            .help("Removes the page and moves its images to the Trash")
         }
+    }
+
+    private func caption(_ text: String) -> some View {
+        Text(text).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 
     private func slider(_ title: String, _ value: Binding<Double>, _ range: ClosedRange<Double>, _ fmt: String) -> some View {
@@ -316,43 +546,7 @@ struct AdjustPanel: View {
     }
 }
 
-struct PageStrip: View {
-    @Bindable var model: AppModel
-    @Binding var showLive: Bool
-
-    var body: some View {
-        ScrollView(.horizontal) {
-            HStack(spacing: 10) {
-                if model.pages.isEmpty {
-                    Text("Scanned pages appear here.").foregroundStyle(.secondary).padding(.leading, 12)
-                }
-                ForEach(Array(model.pages.enumerated()), id: \.element.id) { i, page in
-                    VStack(spacing: 4) {
-                        Group {
-                            if let t = page.thumbnail {
-                                Image(decorative: t, scale: 1).resizable().aspectRatio(contentMode: .fit)
-                            } else {
-                                Rectangle().fill(.quaternary)
-                            }
-                        }
-                        .frame(width: 120, height: 90)
-                        .overlay(RoundedRectangle(cornerRadius: 3)
-                            .stroke(model.selection == page.id ? Color.accentColor : .clear, lineWidth: 3))
-                        Text("\(i + 1)").font(.caption).foregroundStyle(.secondary)
-                    }
-                    .onTapGesture { model.select(page.id); showLive = false }
-                    .contextMenu {
-                        Button("Move Left") { model.move(page.id, by: -1) }
-                        Button("Move Right") { model.move(page.id, by: 1) }
-                        Button("Remove Page", role: .destructive) { model.select(page.id); model.deleteSelected() }
-                    }
-                }
-            }
-            .padding(.vertical, 10)
-            .padding(.horizontal, 6)
-        }
-    }
-}
+// MARK: - Status bar
 
 struct StatusBar: View {
     let model: AppModel
@@ -364,64 +558,300 @@ struct StatusBar: View {
             Text("\(model.pages.count) page\(model.pages.count == 1 ? "" : "s")").font(.callout).foregroundStyle(.secondary)
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 6)
+        .padding(.vertical, 5)
         .background(.bar)
     }
 }
 
-/// Dims the part of the page outside the crop and outlines what is kept.
-struct CropOverlay: View {
-    let crop: CGRect
-    var body: some View {
-        GeometryReader { g in
-            let r = CGRect(x: crop.minX * g.size.width, y: crop.minY * g.size.height,
-                           width: crop.width * g.size.width, height: crop.height * g.size.height)
-            if r.size != g.size {
-                Path { p in
-                    p.addRect(CGRect(origin: .zero, size: g.size))
-                    p.addRect(r)
-                }
-                .fill(Color.black.opacity(0.45), style: FillStyle(eoFill: true))
-                Rectangle().path(in: r).stroke(Color.accentColor, lineWidth: 1.5)
-            }
-        }
-        .allowsHitTesting(false)
-    }
-}
+// MARK: - Crop on the page
 
-/// Marked straight lines on the original photo; while marking, clicks add points to the pending line.
-struct CueOverlay: View {
-    let cues: [[CGPoint]]
-    let pending: [CGPoint]
-    let marking: Bool
-    let add: (CGPoint) -> Void
+/// Dims the part of the page outside the crop; corner and edge handles move a side, dragging inside moves the frame.
+struct CropEditor: View {
+    @Bindable var model: AppModel
+    /// The crop when the current drag started.
+    @State private var start: CGRect?
+
+    private var crop: CGRect { model.selectedCrop }
 
     var body: some View {
         GeometryReader { g in
             let sz = g.size
-            let pt = { (p: CGPoint) in CGPoint(x: p.x * sz.width, y: p.y * sz.height) }
-            ZStack {
-                ForEach(cues.indices, id: \.self) { i in
-                    Path { p in p.addLines(cues[i].map(pt)) }.stroke(Color.orange, lineWidth: 2)
-                    ForEach(cues[i].indices, id: \.self) { k in
-                        Circle().fill(Color.orange).frame(width: 6, height: 6).position(pt(cues[i][k]))
-                    }
+            let r = CGRect(x: crop.minX * sz.width, y: crop.minY * sz.height,
+                           width: crop.width * sz.width, height: crop.height * sz.height)
+            ZStack(alignment: .topLeading) {
+                Path { p in
+                    p.addRect(CGRect(origin: .zero, size: sz))
+                    p.addRect(r)
                 }
-                if !pending.isEmpty {
-                    Path { p in p.addLines(pending.map(pt)) }.stroke(Color.yellow, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
-                    ForEach(pending.indices, id: \.self) { k in
-                        Circle().stroke(Color.yellow, lineWidth: 2).frame(width: 9, height: 9).position(pt(pending[k]))
-                    }
-                }
-                if marking {
-                    Rectangle().fill(Color.clear).contentShape(Rectangle())
-                        .onTapGesture(coordinateSpace: .local) { loc in
-                            add(CGPoint(x: loc.x / max(1, sz.width), y: loc.y / max(1, sz.height)))
-                        }
+                .fill(Color.black.opacity(0.4), style: FillStyle(eoFill: true))
+                .allowsHitTesting(false)
+                Rectangle()
+                    .stroke(Color.accentColor, lineWidth: 1.5)
+                    .contentShape(Rectangle())
+                    .frame(width: r.width, height: r.height)
+                    .offset(x: r.minX, y: r.minY)
+                    .gesture(drag(sz) { s, d in s.offsetBy(dx: d.width, dy: d.height) })
+                    .onHover { inside in (inside ? NSCursor.openHand : NSCursor.arrow).set() }
+                ForEach(Handle.allCases, id: \.self) { h in
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(Color.white)
+                        .overlay(RoundedRectangle(cornerRadius: 2).stroke(Color.accentColor, lineWidth: 2))
+                        .frame(width: 12, height: 12)
+                        .position(h.point(in: r))
+                        .gesture(drag(sz) { s, d in h.apply(d, to: s) })
+                        .accessibilityLabel("Crop handle \(h)")
                 }
             }
-            .frame(width: sz.width, height: sz.height)
         }
-        .allowsHitTesting(marking)
+    }
+
+    private func drag(_ size: CGSize, _ change: @escaping (CGRect, CGSize) -> CGRect) -> some Gesture {
+        DragGesture(minimumDistance: 1)
+            .onChanged { v in
+                let s = start ?? crop
+                if start == nil { start = s }
+                let d = CGSize(width: v.translation.width / max(1, size.width), height: v.translation.height / max(1, size.height))
+                model.setCrop(Self.clamped(change(s, d), moving: s.size), final: false)
+            }
+            .onEnded { _ in
+                model.setCrop(crop, final: true)
+                start = nil
+            }
+    }
+
+    /// Keeps the crop inside the page, at least 10 % in each direction and each inset at most 45 %.
+    static func clamped(_ r: CGRect, moving size: CGSize) -> CGRect {
+        var r = r.standardized
+        if abs(r.width - size.width) < 1e-9 && abs(r.height - size.height) < 1e-9 {
+            // a move: keep the size
+            r.origin.x = min(max(r.minX, 0), 1 - r.width)
+            r.origin.y = min(max(r.minY, 0), 1 - r.height)
+            return r
+        }
+        var l = min(max(r.minX, 0), 0.45), t = min(max(r.minY, 0), 0.45)
+        var rt = min(max(r.maxX, 0.55), 1), b = min(max(r.maxY, 0.55), 1)
+        if rt - l < 0.1 { rt = l + 0.1 }
+        if b - t < 0.1 { b = t + 0.1 }
+        l = max(0, l); t = max(0, t)
+        return CGRect(x: l, y: t, width: rt - l, height: b - t)
+    }
+
+    enum Handle: CaseIterable {
+        case topLeft, top, topRight, right, bottomRight, bottom, bottomLeft, left
+
+        func point(in r: CGRect) -> CGPoint {
+            switch self {
+            case .topLeft: CGPoint(x: r.minX, y: r.minY)
+            case .top: CGPoint(x: r.midX, y: r.minY)
+            case .topRight: CGPoint(x: r.maxX, y: r.minY)
+            case .right: CGPoint(x: r.maxX, y: r.midY)
+            case .bottomRight: CGPoint(x: r.maxX, y: r.maxY)
+            case .bottom: CGPoint(x: r.midX, y: r.maxY)
+            case .bottomLeft: CGPoint(x: r.minX, y: r.maxY)
+            case .left: CGPoint(x: r.minX, y: r.midY)
+            }
+        }
+
+        func apply(_ d: CGSize, to s: CGRect) -> CGRect {
+            var l = s.minX, t = s.minY, r = s.maxX, b = s.maxY
+            switch self {
+            case .topLeft: l += d.width; t += d.height
+            case .top: t += d.height
+            case .topRight: r += d.width; t += d.height
+            case .right: r += d.width
+            case .bottomRight: r += d.width; b += d.height
+            case .bottom: b += d.height
+            case .bottomLeft: l += d.width; b += d.height
+            case .left: l += d.width
+            }
+            return CGRect(x: l, y: t, width: r - l, height: b - t)
+        }
+    }
+}
+
+// MARK: - Marked straight lines on the original photo
+
+/// Drawing: the pointer previews the start point; mouse down pins it, dragging previews the line, mouse up pins the
+/// end. Clicking a line selects it (thicker); clicking the selected line adds a bend point; points of the selected
+/// line can be dragged; Delete removes the selected line.
+struct CueEditor: View {
+    @Bindable var model: AppModel
+    let cues: [[CGPoint]]
+
+    private enum Drag { case draw(CGPoint), move(line: Int, point: Int), select(Int), none }
+    @State private var hover: CGPoint?
+    @State private var drag: Drag?
+    @State private var draft: (CGPoint, CGPoint)?
+    /// The lines while a point is dragged (committed on mouse up).
+    @State private var edited: [[CGPoint]]?
+
+    var body: some View {
+        GeometryReader { g in
+            let sz = g.size
+            let lines = edited ?? cues
+            let pt = { (p: CGPoint) in CGPoint(x: p.x * sz.width, y: p.y * sz.height) }
+            ZStack {
+                ForEach(lines.indices, id: \.self) { i in
+                    let sel = model.selectedCue == i
+                    Path { p in p.addLines(lines[i].map(pt)) }
+                        .stroke(Color.orange, style: StrokeStyle(lineWidth: sel ? 5 : 2, lineCap: .round, lineJoin: .round))
+                    ForEach(lines[i].indices, id: \.self) { k in
+                        Circle()
+                            .fill(sel ? Color.white : Color.orange)
+                            .overlay(Circle().stroke(Color.orange, lineWidth: sel ? 2 : 0))
+                            .frame(width: sel ? 10 : 6, height: sel ? 10 : 6)
+                            .position(pt(lines[i][k]))
+                    }
+                }
+                if let (a, b) = draft {
+                    Path { p in p.move(to: pt(a)); p.addLine(to: pt(b)) }
+                        .stroke(Color.yellow, style: StrokeStyle(lineWidth: 2, dash: [6, 4]))
+                    Circle().stroke(Color.yellow, lineWidth: 2).frame(width: 9, height: 9).position(pt(a))
+                } else if let h = hover, drag == nil {
+                    Circle().stroke(Color.yellow, lineWidth: 2).frame(width: 9, height: 9).position(h)
+                }
+                // Delete removes the selected line
+                Button("Delete Line") { model.deleteSelectedCue() }
+                    .keyboardShortcut(.delete, modifiers: [])
+                    .disabled(model.selectedCue == nil)
+                    .opacity(0)
+                    .allowsHitTesting(false)
+            }
+            .frame(width: sz.width, height: sz.height)
+            .contentShape(Rectangle())
+            .onContinuousHover { phase in
+                if case .active(let p) = phase { hover = p } else { hover = nil }
+            }
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { v in changed(v, size: sz) }
+                    .onEnded { v in ended(v, size: sz) }
+            )
+            .onHover { inside in (inside ? NSCursor.crosshair : NSCursor.arrow).set() }
+        }
+    }
+
+    private func norm(_ p: CGPoint, _ sz: CGSize) -> CGPoint {
+        CGPoint(x: min(1, max(0, p.x / max(1, sz.width))), y: min(1, max(0, p.y / max(1, sz.height))))
+    }
+
+    private func changed(_ v: DragGesture.Value, size sz: CGSize) {
+        let pt = { (p: CGPoint) in CGPoint(x: p.x * sz.width, y: p.y * sz.height) }
+        if drag == nil {
+            let s = v.startLocation
+            if let sel = model.selectedCue, cues.indices.contains(sel) {
+                if let k = cues[sel].indices.first(where: { pt(cues[sel][$0]).distance(to: s) <= 8 }) {
+                    drag = .move(line: sel, point: k); edited = cues
+                } else if let seg = Self.nearestSegment(cues[sel].map(pt), to: s), seg.distance <= 7 {
+                    var e = cues
+                    e[sel].insert(norm(s, sz), at: seg.index + 1)
+                    edited = e
+                    drag = .move(line: sel, point: seg.index + 1)
+                }
+            }
+            if drag == nil {
+                if let i = cues.indices.first(where: { (Self.nearestSegment(cues[$0].map(pt), to: s)?.distance ?? .infinity) <= 7 }) {
+                    drag = .select(i)
+                } else {
+                    drag = .draw(norm(s, sz))
+                }
+            }
+        }
+        switch drag {
+        case .draw(let a): draft = (a, norm(v.location, sz))
+        case .move(let line, let point): edited?[line][point] = norm(v.location, sz)
+        default: break
+        }
+    }
+
+    private func ended(_ v: DragGesture.Value, size sz: CGSize) {
+        let moved = v.startLocation.distance(to: v.location)
+        switch drag {
+        case .draw(let a):
+            if moved >= 6 {
+                model.setCues(cues + [[a, norm(v.location, sz)]])
+                model.selectedCue = cues.count
+            } else {
+                model.selectedCue = nil
+            }
+        case .move:
+            if let e = edited { model.setCues(e) }
+        case .select(let i):
+            model.selectedCue = i
+        default: break
+        }
+        drag = nil; draft = nil; edited = nil
+    }
+
+    /// The segment of a polyline nearest to a point: its start index and the distance.
+    static func nearestSegment(_ line: [CGPoint], to p: CGPoint) -> (index: Int, distance: CGFloat)? {
+        guard line.count >= 2 else { return nil }
+        var best: (Int, CGFloat)?
+        for i in 0..<(line.count - 1) {
+            let a = line[i], b = line[i + 1]
+            let ab = CGPoint(x: b.x - a.x, y: b.y - a.y), ap = CGPoint(x: p.x - a.x, y: p.y - a.y)
+            let len2 = ab.x * ab.x + ab.y * ab.y
+            let t = len2 == 0 ? 0 : min(1, max(0, (ap.x * ab.x + ap.y * ab.y) / len2))
+            let q = CGPoint(x: a.x + t * ab.x, y: a.y + t * ab.y)
+            let d = q.distance(to: p)
+            if best == nil || d < best!.1 { best = (i, d) }
+        }
+        return best.map { (index: $0.0, distance: $0.1) }
+    }
+}
+
+extension CGPoint {
+    func distance(to p: CGPoint) -> CGFloat { hypot(x - p.x, y - p.y) }
+}
+
+// MARK: - Settings window (Aura Scanner › Settings…)
+
+struct SettingsView: View {
+    @AppStorage(AppModel.autoTrashKey) private var autoTrash = false
+    @AppStorage(AppModel.autoTrashDaysKey) private var days = 30
+    @AppStorage(AppModel.ocrLanguagesKey) private var languages = AppModel.defaultOCRLanguages
+
+    private func languageBinding(_ code: String) -> Binding<Bool> {
+        Binding(
+            get: { languages.split(separator: ",").contains(Substring(code)) },
+            set: { on in
+                var set = languages.split(separator: ",").map(String.init).filter { $0 != code }
+                if on { set.append(code) }
+                if set.isEmpty { return }   // keep at least one language
+                languages = AppModel.ocrChoices.map(\.code).filter(set.contains).joined(separator: ",")
+            })
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Toggle("Automatically move past captures to the Trash after", isOn: $autoTrash)
+                TextField("Days", value: $days, format: .number)
+                    .labelsHidden()
+                    .frame(width: 48)
+                    .multilineTextAlignment(.trailing)
+                    .disabled(!autoTrash)
+                    .onChange(of: days) { _, d in if d < 1 { days = 1 } }
+                Text("days")
+            }
+            Text("Checked each time Aura Scanner opens. Runs older than this move to the Trash, where you can still restore them.")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.leading, 20)
+            Divider().padding(.vertical, 10)
+            Text("Text recognition languages").font(.headline)
+            LazyVGrid(columns: [GridItem(.fixed(200), alignment: .leading), GridItem(.fixed(200), alignment: .leading)],
+                      alignment: .leading, spacing: 8) {
+                ForEach(AppModel.ocrChoices, id: \.code) { lang in
+                    Toggle(lang.name, isOn: languageBinding(lang.code))
+                }
+            }
+            .padding(.vertical, 4)
+            Text("Used by Export › PDF with OCR. Check only the languages your documents use: fewer languages recognize text faster and more accurately. At least one stays checked.")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(20)
+        .frame(width: 560, alignment: .leading)
     }
 }

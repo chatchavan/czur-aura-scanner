@@ -21,6 +21,22 @@ enum Snapshot {
             render(ContentView(model: model), to: dir.appendingPathComponent("4-run.png"))
             print("opened: \(model.captures.count) captures, \(model.pages.count) pages, " +
                   "\(model.pages.filter { $0.thumbnail != nil }.count) thumbnails, dpi \(Set(model.pages.map(\.dpi)))")
+            // several pages selected, one excluded from export (changes the run folder: render a copy)
+            if model.pages.count >= 3 {
+                model.click(model.pages[2].id, modifiers: .shift)
+                model.setExcluded([model.pages[1].id], true)
+                render(ContentView(model: model), to: dir.appendingPathComponent("5-multi.png"))
+                model.setExcluded([model.pages[1].id], false)
+            }
+            // marking straight lines on a book scan with a laser frame
+            if let p = model.pages.first(where: { pg in model.captures.first { $0.id == pg.captureID }.map { $0.laser != nil && $0.options.mode == .book } ?? false }) {
+                model.select(p.id)
+                model.startMarking()
+                model.selectedCue = model.selectedCapture?.options.cues.isEmpty == false ? 0 : nil
+                render(ContentView(model: model), to: dir.appendingPathComponent("6-marking.png"))
+                model.stopMarking()
+            }
+            render(SettingsView(), to: dir.appendingPathComponent("7-settings.png"), size: CGSize(width: 560, height: 330))
             return
         }
         let files = ((try? FileManager.default.contentsOfDirectory(at: sample, includingPropertiesForKeys: nil)) ?? [])
@@ -50,14 +66,14 @@ enum Snapshot {
             model.pages[0].captureID = cap.id
             model.select(model.pages[0].id)
             model.startMarking()
-            model.pendingCue = [CGPoint(x: 0.1, y: 0.5), CGPoint(x: 0.25, y: 0.5), CGPoint(x: 0.4, y: 0.505)]
+            model.selectedCue = 0
             render(ContentView(model: model), to: dir.appendingPathComponent("3-marking.png"))
         }
     }
 
-    static func render<V: View>(_ view: V, to url: URL) {
-        let host = NSHostingView(rootView: view.frame(width: 1200, height: 800))
-        host.frame = NSRect(x: 0, y: 0, width: 1200, height: 800)
+    static func render<V: View>(_ view: V, to url: URL, size: CGSize = CGSize(width: 1200, height: 800)) {
+        let host = NSHostingView(rootView: view.frame(width: size.width, height: size.height))
+        host.frame = NSRect(origin: .zero, size: size)
         let window = NSWindow(contentRect: host.frame, styleMask: [.titled], backing: .buffered, defer: false)
         window.contentView = host
         host.layoutSubtreeIfNeeded()

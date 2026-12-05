@@ -15,7 +15,7 @@ struct AuraScannerApp: App {
                 Button("New Run") { model.newRun() }
                     .keyboardShortcut("n")
                     .disabled(model.busy)
-                Button("Open Run…") { model.chooseRun() }
+                Button("Open Earlier Run…") { model.chooseRun() }
                     .keyboardShortcut("o")
                     .disabled(model.busy)
                 Menu("Open Recent Run") {
@@ -25,6 +25,18 @@ struct AuraScannerApp: App {
                 }
                 .disabled(model.busy || model.recentRuns.isEmpty)
             }
+            CommandGroup(after: .pasteboard) {
+                Divider()
+                Button("Copy Adjustments") { model.copyAdjustments() }
+                    .keyboardShortcut("c", modifiers: [.command, .shift])
+                    .disabled(model.selection == nil)
+                Button("Paste Adjustments") { model.pasteAdjustments(to: model.selectedPages.map(\.id)) }
+                    .keyboardShortcut("v", modifiers: [.command, .shift])
+                    .disabled(!model.canPaste)
+            }
+        }
+        Settings {
+            SettingsView()
         }
     }
 }

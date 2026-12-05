@@ -19,9 +19,27 @@ struct CaptureOptions: Equatable, Codable {
     var straightenText = true
     /// Lines the user marked as straight on the original photo (book mode), points as fractions of the photo 0-1.
     var cues: [[CGPoint]] = []
+    /// Use the marked lines when straightening (off keeps them but ignores them).
+    var useCues = true
     var removeFingers = true
     var useSecondShot = true
     var straighten = true
+}
+
+extension CaptureOptions {
+    /// Older runs lack keys added later (straightenText, cues): missing keys take the defaults.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        mode = try c.decode(ScanProcessor.Mode.self, forKey: .mode)
+        flatten = try c.decodeIfPresent(Bool.self, forKey: .flatten) ?? true
+        split = try c.decodeIfPresent(Bool.self, forKey: .split) ?? true
+        straightenText = try c.decodeIfPresent(Bool.self, forKey: .straightenText) ?? true
+        cues = try c.decodeIfPresent([[CGPoint]].self, forKey: .cues) ?? []
+        useCues = try c.decodeIfPresent(Bool.self, forKey: .useCues) ?? true
+        removeFingers = try c.decodeIfPresent(Bool.self, forKey: .removeFingers) ?? true
+        useSecondShot = try c.decodeIfPresent(Bool.self, forKey: .useSecondShot) ?? true
+        straighten = try c.decodeIfPresent(Bool.self, forKey: .straighten) ?? true
+    }
 }
 
 /// One capture: the raw photos on disk (never changed) and the options that make its pages.
@@ -37,6 +55,8 @@ struct Capture: Identifiable, Codable {
     var warnings: [String] = []
     /// Bumped on every processing request; only the latest result is used.
     var version = 0
+    /// Pages of this capture (1-based part numbers) the user removed: processing again leaves them out.
+    var removedParts: [Int]?
 }
 
 /// captures.json in a run folder: the captures (raw files + options) and the page list (order, edits).
@@ -47,6 +67,7 @@ struct RunManifest: Codable {
         var captureID: UUID?
         var adjustments: PageAdjustments
         var dpi: Int
+        var excluded: Bool?
     }
     var captures: [Capture]
     var pages: [Page]
@@ -72,9 +93,19 @@ struct ScannedPage: Identifiable, Equatable {
     var adjustments = PageAdjustments()
     var thumbnail: CGImage?
     var dpi: Int
+    /// Kept in the strip but left out of exports.
+    var excluded = false
     let capturedAt = Date()
 
-    static func == (a: ScannedPage, b: ScannedPage) -> Bool { a.id == b.id && a.adjustments == b.adjustments }
+    /// Part number within its capture, from the file name page-NNN-k-vV.png (1 or 2 for a split spread).
+    var part: Int? {
+        let f = rawURL.deletingPathExtension().lastPathComponent.split(separator: "-")
+        return f.count == 4 && f[0] == "page" ? Int(f[2]) : nil
+    }
+
+    static func == (a: ScannedPage, b: ScannedPage) -> Bool {
+        a.id == b.id && a.adjustments == b.adjustments && a.excluded == b.excluded
+    }
 }
 
 @MainActor
@@ -90,22 +121,31 @@ final class AppModel {
     // Work
     var mode: ScanMode = .book { didSet { firstShot = nil } }
     var pages: [ScannedPage] = []
-    var selection: ScannedPage.ID?
+    /// The page shown in the big area and the inspector (the last one clicked); nil: the live picture.
+    private(set) var selection: ScannedPage.ID?
+    /// All selected pages (Shift/⌘-click, All); contains `selection`.
+    private(set) var selectedIDs: Set<ScannedPage.ID> = []
+    /// Where a Shift-click range starts.
+    private var anchor: ScannedPage.ID?
     var captures: [Capture] = []
     /// Captures being processed (spinner in the processing panel).
     var processing: Set<UUID> = []
-    /// Show the selected page's original photo instead of the page.
-    var showOriginal = false { didSet { refreshSelectedPreview() } }
+    /// ⌥ held down: briefly show the selected page's original photo.
+    var optionHeld = false { didSet { if optionHeld != oldValue, selection != nil { refreshSelectedPreview() } } }
+    private var showOriginal: Bool { markingCues || optionHeld }
     /// The big preview currently shows the original photo.
     private(set) var previewIsOriginal = false
     /// Marking straight lines on the selected capture's original photo.
     private(set) var markingCues = false
-    /// Points of the line being marked (fractions of the photo).
-    var pendingCue: [CGPoint] = []
+    /// The marked line selected for deleting (index into the capture's cues).
+    var selectedCue: Int?
     private var markingCapture: Capture.ID?
     var status = "Looking for the scanner…"
     var busy = false
-    var ocr = true
+    /// Copy Adjustments: the page edits and its scan's processing options (cues stay with their photo).
+    private(set) var copied: (adjustments: PageAdjustments, options: CaptureOptions?)?
+    /// Pages waiting for the user to confirm Remove…
+    var pendingRemoval: [ScannedPage.ID]?
     /// Preview of the selected page with its adjustments (scaled down).
     var selectedPreview: CGImage?
 
@@ -127,7 +167,6 @@ final class AppModel {
     private var pedalUnit: AuraExtensionUnit?
     private var pedalWasDown = false
     var pedalPresses = 0
-    var removeFingers = true
     /// Problem with the last scan the user should act on (e.g. rescan), nil when fine.
     var warning: String?
     /// Two shots per page with the fingers moved in between: the second fills in what fingers cover in the first.
@@ -157,6 +196,7 @@ final class AppModel {
     func start() {
         ScanLog.shared.configure(enabled: true)
         ScanLog.shared.write("app", "start, captures in \(workDir.path)")
+        trashOldRuns()
         refreshRecentRuns()
         refreshDevice()
         pollTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
@@ -174,16 +214,27 @@ final class AppModel {
             Task { await openCamera(cam) }
         }
         if !usbConnected { pedalUnit = nil }
-        if session == nil {
-            status = usbConnected ? "Scanner found on USB, waiting for its camera…"
-                : "Connect the Aura by USB and switch it to scanner mode (short press on the knob)."
-        }
+        if session == nil { showScannerStatus() }
+    }
+
+    /// What the scanner is doing, for the status bar; nil when it is ready.
+    private var scannerStatus: String? {
+        if session != nil { return nil }
+        if permissionDenied { return "Camera access is off: System Settings › Privacy & Security › Camera." }
+        return usbConnected ? "Scanner found on USB, waiting for its camera…"
+            : "Connect the Aura by USB and switch it to scanner mode (short press on the knob)."
+    }
+
+    /// Scanner messages only while the live picture is shown, not while a page is being adjusted.
+    private func showScannerStatus(_ text: String? = nil) {
+        guard selection == nil, let t = text ?? scannerStatus else { return }
+        status = t
     }
 
     private func openCamera(_ cam: AVCaptureDevice) async {
         guard await Camera.authorize() else {
             permissionDenied = true
-            status = "Camera access is off: System Settings › Privacy & Security › Camera."
+            showScannerStatus()
             return
         }
         do {
@@ -195,10 +246,10 @@ final class AppModel {
             session = s
             cameraName = cam.localizedName
             formatText = s.activeFormat?.description ?? ""
-            status = "Ready. Press the foot pedal or Space to scan."
+            showScannerStatus("Ready. Press the foot pedal or Space to scan.")
             startPedal()
         } catch {
-            status = "Cannot open the camera: \(error)"
+            showScannerStatus("Cannot open the camera: \(error)")
         }
     }
 
@@ -239,6 +290,8 @@ final class AppModel {
         guard let s = session, !busy else { return }
         busy = true
         defer { busy = false }
+        if markingCues { stopMarking() }
+        select(nil)   // show the live picture while capturing
         let second = twoShots ? firstShot : nil
         if second == nil { captureCount += 1 }
         let n = second?.n ?? captureCount
@@ -283,7 +336,6 @@ final class AppModel {
             firstShot = nil
             // two shots: the first one is the main picture (with the laser frame), the second fills in the fingers
             var opts = CaptureOptions(mode: mode == .book ? .book : .flat)
-            opts.removeFingers = removeFingers
             let cap = Capture(number: n, still: second?.still ?? url, second: second == nil ? nil : url,
                               laser: second?.laser ?? laserURL, clean: second?.clean ?? cleanURL, options: opts)
             captures.append(cap)
@@ -292,6 +344,15 @@ final class AppModel {
             status = "Capture failed: \(error)"
             ScanLog.shared.write("scan", "failed: \(error)")
         }
+    }
+
+    /// Throws away the first shot of a two-shot page (its files go to the Trash).
+    func discardFirstShot() {
+        guard let f = firstShot else { return }
+        for u in [f.still, f.laser, f.clean].compactMap({ $0 }) { try? FileManager.default.trashItem(at: u, resultingItemURL: nil) }
+        firstShot = nil
+        captureCount -= 1
+        status = "Shot 1 discarded. Ready. Press the foot pedal or Space to scan."
     }
 
     /// Processes one capture with its current options and replaces its pages (edits are kept when the number of
@@ -311,7 +372,7 @@ final class AppModel {
                 var opts = ScanProcessor.Options()
                 opts.removeFingers = o.removeFingers; opts.deskew = o.straighten
                 opts.flatten = o.flatten; opts.split = o.split; opts.straightenText = o.straightenText
-                opts.cues = o.cues.map { $0.map { SIMD2(Double($0.x), Double($0.y)) } }
+                opts.cues = o.useCues ? o.cues.map { $0.map { SIMD2(Double($0.x), Double($0.y)) } } : []
                 opts.dpi = AuraModel.dpi(forImageWidth: still.width)
                 let r = try ScanProcessor.process(still: still, secondStill: second, laserFrame: try cap.laser.map(PageEditor.loadImage),
                                                   cleanFrame: try cap.clean.map(PageEditor.loadImage), mode: o.mode, options: opts)
@@ -319,18 +380,24 @@ final class AppModel {
             }.value
             guard let ci2 = captures.firstIndex(where: { $0.id == id }), captures[ci2].version == version else { return }
             let old = pages.filter { $0.captureID == id }
+            let removed = Set(cap.removedParts ?? [])
             var fresh: [ScannedPage] = []
-            for (k, bmp) in out.pages.enumerated() {
+            for (k, bmp) in out.pages.enumerated() where !removed.contains(k + 1) {
                 guard let img = bmp.cgImage() else { continue }
                 let pu = workDir.appendingPathComponent(String(format: "page-%03d-%d-v%d.png", cap.number, k + 1, version))
                 try PageEditor.write(img, to: pu)
                 var page = ScannedPage(rawURL: pu, dpi: dpi)
                 page.captureID = id
-                if old.count == out.pages.count { page.adjustments = old[k].adjustments }
+                // edits and export choice carry over to the same part (e.g. the right page of a spread)
+                if let o = old.first(where: { $0.part == k + 1 }) ?? (old.count == out.pages.count - removed.count ? old[safe: fresh.count] : nil) {
+                    page.adjustments = o.adjustments
+                    page.excluded = o.excluded
+                }
                 page.thumbnail = PageEditor.render(img, page.adjustments, maxSide: 240)
                 fresh.append(page)
             }
             let selectedK = old.firstIndex { $0.id == selection }
+            let wasSelected = Set(old.indices.filter { selectedIDs.contains(old[$0].id) })
             let at = pages.firstIndex { $0.captureID == id } ?? pages.count
             pages.removeAll { $0.captureID == id }
             pages.insert(contentsOf: fresh, at: min(at, pages.count))
@@ -340,7 +407,18 @@ final class AppModel {
             captures[ci2].warnings = out.warnings
             saveManifest()
             if isNew, let last = fresh.last { select(last.id) }
-            else if let k = selectedK, !fresh.isEmpty { select(fresh[min(k, fresh.count - 1)].id) }
+            else if !wasSelected.isEmpty || selectedK != nil {
+                // keep the selection on the new pages of this capture
+                selectedIDs.subtract(old.map(\.id))
+                selectedIDs.formUnion(wasSelected.compactMap { fresh[safe: $0]?.id })
+                if let k = selectedK, !fresh.isEmpty {
+                    selection = fresh[min(k, fresh.count - 1)].id
+                    selectedIDs.insert(selection!)
+                    refreshSelectedPreview()
+                } else if let sel = selection, !pages.contains(where: { $0.id == sel }) {
+                    selection = nil
+                }
+            }
             status = "Scan \(cap.number): \(out.notes.joined(separator: ", "))."
             if isNew && !out.warnings.isEmpty {
                 warning = "Scan \(cap.number): " + out.warnings.joined(separator: " ")
@@ -356,12 +434,17 @@ final class AppModel {
 
     /// Changes the processing options of the selected page's capture and processes it again.
     func updateCaptureOptions(_ change: (inout CaptureOptions) -> Void) {
-        guard let c = selectedCapture, let i = captures.firstIndex(where: { $0.id == c.id }) else { return }
+        guard let c = selectedCapture else { return }
+        updateOptions(of: c.id, change)
+    }
+
+    private func updateOptions(of id: Capture.ID, _ change: (inout CaptureOptions) -> Void) {
+        guard let i = captures.firstIndex(where: { $0.id == id }) else { return }
         var o = captures[i].options
         change(&o)
         guard o != captures[i].options else { return }
         captures[i].options = o
-        Task { await process(c.id) }
+        Task { await process(id) }
     }
 
     // MARK: Straight-line cues
@@ -369,47 +452,39 @@ final class AppModel {
     func startMarking() {
         guard let c = selectedCapture else { return }
         markingCapture = c.id
-        pendingCue = []
+        selectedCue = nil
         markingCues = true
-        showOriginal = true
-        status = "Click along a line that should be straight (several points), then Finish Line."
+        refreshSelectedPreview()
+        status = "Drag along an edge or rule that should be straight. Click a line to select it, click it again to add a bend."
     }
 
     func stopMarking() {
-        markingCues = false
-        pendingCue = []
-        markingCapture = nil
-        showOriginal = false
-    }
-
-    func addCuePoint(_ p: CGPoint) {
         guard markingCues else { return }
-        pendingCue.append(CGPoint(x: min(1, max(0, p.x)), y: min(1, max(0, p.y))))
+        markingCues = false
+        selectedCue = nil
+        markingCapture = nil
+        refreshSelectedPreview()
     }
 
-    /// Adds the line being marked to the capture and processes it again.
-    func finishCue() {
-        guard pendingCue.count >= 2 else { return }
-        let cue = pendingCue
-        pendingCue = []
-        updateCaptureOptions { $0.cues.append(cue) }
+    /// Replaces the marked lines of the selected capture (points as fractions of the photo) and processes it again.
+    func setCues(_ cues: [[CGPoint]]) {
+        let clamped = cues.map { $0.map { CGPoint(x: min(1, max(0, $0.x)), y: min(1, max(0, $0.y))) } }
+        updateCaptureOptions { $0.cues = clamped }
     }
 
-    func removeLastCue() {
-        if !pendingCue.isEmpty { pendingCue.removeLast(); return }
-        updateCaptureOptions { if !$0.cues.isEmpty { $0.cues.removeLast() } }
-    }
-
-    func clearCues() {
-        pendingCue = []
-        updateCaptureOptions { $0.cues.removeAll() }
+    func deleteSelectedCue() {
+        guard let i = selectedCue, var cues = selectedCapture?.options.cues, cues.indices.contains(i) else { return }
+        cues.remove(at: i)
+        selectedCue = nil
+        setCues(cues)
     }
 
     /// captures.json in the run folder: the raw files of each capture, its options and the pages with their edits.
     private func saveManifest() {
         guard !captures.isEmpty, FileManager.default.fileExists(atPath: workDir.path) else { return }
         let m = RunManifest(captures: captures, pages: pages.map {
-            RunManifest.Page(file: $0.rawURL.lastPathComponent, captureID: $0.captureID, adjustments: $0.adjustments, dpi: $0.dpi)
+            RunManifest.Page(file: $0.rawURL.lastPathComponent, captureID: $0.captureID, adjustments: $0.adjustments, dpi: $0.dpi,
+                             excluded: $0.excluded ? true : nil)
         })
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -451,7 +526,8 @@ final class AppModel {
         for i in m.captures.indices {
             var c = m.captures[i]
             c = Capture(id: c.id, number: c.number, still: here(c.still), second: c.second.map(here), laser: c.laser.map(here),
-                        clean: c.clean.map(here), options: c.options, notes: c.notes, warnings: c.warnings, version: c.version)
+                        clean: c.clean.map(here), options: c.options, notes: c.notes, warnings: c.warnings, version: c.version,
+                        removedParts: c.removedParts)
             m.captures[i] = c
         }
         return m
@@ -478,6 +554,7 @@ final class AppModel {
             guard fm.fileExists(atPath: u.path) else { return nil }
             var page = ScannedPage(rawURL: u, dpi: p.dpi)
             page.captureID = p.captureID; page.adjustments = p.adjustments
+            page.excluded = p.excluded ?? false
             return page
         }
         var missing: [Capture.ID] = []
@@ -531,7 +608,7 @@ final class AppModel {
     private func resetRun(to dir: URL) {
         if markingCues { stopMarking() }
         saveTask?.cancel()
-        pages = []; captures = []; selection = nil; processing = []
+        pages = []; captures = []; selection = nil; selectedIDs = []; anchor = nil; processing = []
         firstShot = nil; warning = nil; captureCount = 0; selectedPreview = nil
         workDir = dir
     }
@@ -561,18 +638,69 @@ final class AppModel {
         NSWorkspace.shared.open(FileManager.default.fileExists(atPath: workDir.path) ? workDir : Self.runsDir)
     }
 
+    // MARK: Selection
+
+    /// Selects one page (nil: the live picture).
     func select(_ id: ScannedPage.ID?) {
         selection = id
-        if markingCues && selectedCapture?.id != markingCapture { stopMarking() }
-        refreshSelectedPreview()
+        selectedIDs = id.map { [$0] } ?? []
+        anchor = id
+        selectionChanged()
     }
 
-    func deleteSelected() {
-        guard let i = selectedIndex else { return }
-        pages.remove(at: i)
-        saveManifestSoon()
-        select(pages.isEmpty ? nil : pages[min(i, pages.count - 1)].id)
+    /// A click on a thumbnail: plain selects one, ⌘ adds or removes one, Shift selects the range from the last click.
+    func click(_ id: ScannedPage.ID, modifiers: NSEvent.ModifierFlags) {
+        if modifiers.contains(.shift), let a = anchor, let i = pages.firstIndex(where: { $0.id == a }),
+           let j = pages.firstIndex(where: { $0.id == id }) {
+            selectedIDs = Set(pages[min(i, j)...max(i, j)].map(\.id))
+            selection = id
+        } else if modifiers.contains(.command) {
+            if selectedIDs.contains(id) {
+                selectedIDs.remove(id)
+                if selection == id { selection = pages.last { selectedIDs.contains($0.id) }?.id }
+            } else {
+                selectedIDs.insert(id)
+                selection = id
+            }
+            anchor = id
+        } else {
+            select(id)
+            return
+        }
+        selectionChanged()
     }
+
+    func selectAll() {
+        guard !pages.isEmpty else { return }
+        selectedIDs = Set(pages.map(\.id))
+        if selection == nil { selection = pages.first?.id; anchor = selection }
+        selectionChanged()
+    }
+
+    func selectNone() { select(nil) }
+
+    /// Selected pages in strip order.
+    var selectedPages: [ScannedPage] { pages.filter { selectedIDs.contains($0.id) } }
+
+    private func selectionChanged() {
+        if markingCues && selectedCapture?.id != markingCapture { stopMarking() }
+        refreshSelectedPreview()
+        if let i = selectedIndex {
+            status = selectedIDs.count > 1 ? "\(selectedIDs.count) pages selected" : "Page \(i + 1) selected"
+        } else if waitingForSecondShot {
+            status = "Shot 1 of 2 taken. Move your fingers to other places on the page, then scan again."
+        } else if !busy {
+            showScannerStatus(scannerStatus ?? "Ready. Press the foot pedal or Space to scan.")
+        }
+    }
+
+    /// The pages a menu command acts on: the selection if the clicked page is in it, else the clicked page.
+    func targets(for id: ScannedPage.ID?) -> [ScannedPage.ID] {
+        guard let id else { return selectedPages.map(\.id) }
+        return selectedIDs.contains(id) ? selectedPages.map(\.id) : [id]
+    }
+
+    // MARK: Page commands
 
     func move(_ id: ScannedPage.ID, by delta: Int) {
         guard let i = pages.firstIndex(where: { $0.id == id }) else { return }
@@ -580,6 +708,84 @@ final class AppModel {
         guard pages.indices.contains(j) else { return }
         pages.swapAt(i, j)
         saveManifestSoon()
+    }
+
+    /// Exclude from Export (or include again): the pages stay in the strip.
+    func setExcluded(_ ids: [ScannedPage.ID], _ excluded: Bool) {
+        for i in pages.indices where ids.contains(pages[i].id) { pages[i].excluded = excluded }
+        saveManifestSoon()
+    }
+
+    /// Removes pages for good: their images go to the Trash, and so do a capture's photos once none of its pages
+    /// is left. Processing a capture again leaves the removed parts out.
+    func removePages(_ ids: [ScannedPage.ID]) {
+        let fm = FileManager.default
+        let gone = pages.filter { ids.contains($0.id) }
+        guard !gone.isEmpty else { return }
+        let firstIndex = pages.firstIndex { ids.contains($0.id) } ?? 0
+        if markingCues { stopMarking() }
+        pages.removeAll { ids.contains($0.id) }
+        let inRun = { (u: URL) in u.deletingLastPathComponent().standardizedFileURL == self.workDir.standardizedFileURL }
+        for p in gone where inRun(p.rawURL) { try? fm.trashItem(at: p.rawURL, resultingItemURL: nil) }
+        for cid in Set(gone.compactMap(\.captureID)) {
+            guard let ci = captures.firstIndex(where: { $0.id == cid }) else { continue }
+            if pages.contains(where: { $0.captureID == cid }) {
+                captures[ci].removedParts = Array(Set((captures[ci].removedParts ?? []) + gone.filter { $0.captureID == cid }.compactMap(\.part))).sorted()
+            } else {
+                let c = captures[ci]
+                for u in [c.still, c.second, c.laser, c.clean].compactMap({ $0 }) where inRun(u) {
+                    try? fm.trashItem(at: u, resultingItemURL: nil)
+                }
+                captures.remove(at: ci)
+            }
+        }
+        ScanLog.shared.write("pages", "removed \(gone.count): \(gone.map(\.rawURL.lastPathComponent).joined(separator: ", "))")
+        saveManifest()
+        select(pages.isEmpty ? nil : pages[min(firstIndex, pages.count - 1)].id)
+        status = "Removed \(gone.count) page\(gone.count == 1 ? "" : "s"); the images are in the Trash."
+    }
+
+    /// Copy Adjustments: the selected page's edits and its scan's processing options.
+    func copyAdjustments() {
+        guard let i = selectedIndex else { return }
+        copied = (pages[i].adjustments, selectedCapture?.options)
+        status = "Adjustments of page \(i + 1) copied. Select pages and paste them (⌘⇧V)."
+    }
+
+    /// Paste Adjustments: the copied edits on each page, and the copied processing options on their scans
+    /// (marked lines stay with their own photo); changed scans are processed again.
+    func pasteAdjustments(to ids: [ScannedPage.ID]) {
+        guard let copied else { return }
+        for i in pages.indices where ids.contains(pages[i].id) {
+            pages[i].adjustments = copied.adjustments
+            if let raw = try? PageEditor.loadImage(pages[i].rawURL) {
+                pages[i].thumbnail = PageEditor.render(raw, copied.adjustments, maxSide: 240)
+            }
+        }
+        if let o = copied.options {
+            for cid in Set(pages.filter { ids.contains($0.id) }.compactMap(\.captureID)) {
+                updateOptions(of: cid) { cur in
+                    let cues = cur.cues
+                    cur = o
+                    cur.cues = cues
+                }
+            }
+        }
+        saveManifestSoon()
+        refreshSelectedPreview()
+        status = "Adjustments pasted to \(ids.count) page\(ids.count == 1 ? "" : "s")."
+    }
+
+    var canPaste: Bool { copied != nil && !selectedIDs.isEmpty }
+
+    /// Crop dragged on the page: no new preview needed (the crop is drawn over it); the thumbnail follows at the end.
+    func setCrop(_ crop: CGRect, final: Bool) {
+        guard let i = selectedIndex else { return }
+        pages[i].adjustments.crop = crop
+        saveManifestSoon()
+        if final, let raw = try? PageEditor.loadImage(pages[i].rawURL) {
+            pages[i].thumbnail = PageEditor.render(raw, pages[i].adjustments, maxSide: 240)
+        }
     }
 
     func updateAdjustments(_ change: (inout PageAdjustments) -> Void) {
@@ -606,30 +812,34 @@ final class AppModel {
         pages[i].thumbnail = PageEditor.render(raw, pages[i].adjustments, maxSide: 240)
     }
 
-    private func renderedPages() throws -> [PageExporter.Page] {
-        try pages.map { p in
+    /// Pages an export writes: the selected ones (or all when none is selected), without excluded pages.
+    var exportPages: [ScannedPage] { (selectedIDs.isEmpty ? pages : selectedPages).filter { !$0.excluded } }
+
+    private func render(_ list: [ScannedPage]) throws -> [PageExporter.Page] {
+        try list.map { p in
             let raw = try PageEditor.loadImage(p.rawURL)
             guard let img = PageEditor.render(raw, p.adjustments) else { throw ScanError.scannerFailed("Cannot render a page") }
             return PageExporter.Page(image: img, dpi: p.dpi)
         }
     }
 
-    func exportPDF() {
-        guard !pages.isEmpty else { return }
+    func exportPDF(ocr: Bool) {
+        let list = exportPages
+        guard !list.isEmpty else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.pdf]
-        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-        let suggested = FileNamePattern().nextAvailable(in: docs)
-        panel.directoryURL = docs
-        panel.nameFieldStringValue = suggested.lastPathComponent
+        let folder = Self.exportFolder
+        panel.directoryURL = folder
+        panel.nameFieldStringValue = FileNamePattern().nextAvailable(in: folder).lastPathComponent
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        Self.exportFolder = url.deletingLastPathComponent()
+        let languages = Self.ocrLanguages
         busy = true
         status = ocr ? "Recognizing text and writing the PDF…" : "Writing the PDF…"
-        let ocr = self.ocr
         Task {
             do {
-                let rendered = try renderedPages()
-                try await Task.detached { try PageExporter.writePDF(rendered, to: url, ocr: ocr) }.value
+                let rendered = try render(list)
+                try await Task.detached { try PageExporter.writePDF(rendered, to: url, ocr: ocr, languages: languages) }.value
                 status = "Saved \(url.lastPathComponent) (\(rendered.count) pages)."
             } catch {
                 status = "Export failed: \(error)"
@@ -639,18 +849,74 @@ final class AppModel {
     }
 
     func exportPNGs() {
-        guard !pages.isEmpty else { return }
+        let list = exportPages
+        guard !list.isEmpty else { return }
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.canCreateDirectories = true
         panel.prompt = "Export Here"
+        panel.directoryURL = Self.exportFolder
         guard panel.runModal() == .OK, let folder = panel.url else { return }
+        Self.exportFolder = folder
         do {
-            let files = try PageExporter.writePNGs(try renderedPages(), folder: folder, base: "Page")
+            let files = try PageExporter.writePNGs(try render(list), folder: folder, base: "Page")
             status = "Saved \(files.count) PNG files in \(folder.lastPathComponent)."
         } catch {
             status = "Export failed: \(error)"
         }
     }
+
+    // MARK: Settings
+
+    static let autoTrashKey = "autoTrashEnabled", autoTrashDaysKey = "autoTrashDays"
+    static let ocrLanguagesKey = "ocrLanguages", exportFolderKey = "exportFolder"
+
+    /// Settings > Text recognition languages: Vision codes in the order shown.
+    static let ocrChoices: [(code: String, name: String)] = [
+        ("en-US", "English"), ("fr-FR", "French"), ("de-DE", "German"), ("es-ES", "Spanish"),
+        ("th-TH", "Thai"), ("it-IT", "Italian"), ("ja-JP", "Japanese"), ("zh-Hans", "Chinese (Simplified)"),
+    ]
+    static let defaultOCRLanguages = "en-US,de-DE,th-TH"
+
+    /// The checked languages for PDF with OCR (never empty).
+    static var ocrLanguages: [String] {
+        let saved = (UserDefaults.standard.string(forKey: ocrLanguagesKey) ?? defaultOCRLanguages).split(separator: ",").map(String.init)
+        let list = ocrChoices.map(\.code).filter(saved.contains)
+        return list.isEmpty ? ["en-US"] : list
+    }
+
+    /// Where the last export went (Documents at first); export dialogs open there.
+    static var exportFolder: URL {
+        get {
+            if let p = UserDefaults.standard.string(forKey: exportFolderKey),
+               FileManager.default.fileExists(atPath: p) { return URL(fileURLWithPath: p, isDirectory: true) }
+            return FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        }
+        set { UserDefaults.standard.set(newValue.path, forKey: exportFolderKey) }
+    }
+
+    /// Settings > Automatically move past captures to the Trash: runs older than the set number of days go to the
+    /// Trash when the app opens.
+    func trashOldRuns() {
+        let d = UserDefaults.standard
+        guard d.bool(forKey: Self.autoTrashKey) else { return }
+        let days = d.object(forKey: Self.autoTrashDaysKey) == nil ? 30 : max(1, d.integer(forKey: Self.autoTrashDaysKey))
+        let limit = Date().addingTimeInterval(-Double(days) * 86_400)
+        let fm = FileManager.default
+        let dirs = (try? fm.contentsOfDirectory(at: Self.runsDir, includingPropertiesForKeys: nil)) ?? []
+        var n = 0
+        for dir in dirs where dir.hasDirectoryPath && dir.standardizedFileURL != workDir.standardizedFileURL
+            && Self.creationDate(dir) < limit {
+            if (try? fm.trashItem(at: dir, resultingItemURL: nil)) != nil { n += 1 }
+        }
+        if n > 0 {
+            ScanLog.shared.write("app", "moved \(n) runs older than \(days) days to the Trash")
+            status = "Moved \(n) run\(n == 1 ? "" : "s") older than \(days) days to the Trash."
+        }
+    }
+}
+
+extension Array {
+    subscript(safe i: Int) -> Element? { indices.contains(i) ? self[i] : nil }
 }

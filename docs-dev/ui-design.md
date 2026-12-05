@@ -1,0 +1,36 @@
+# Main window layout (2026-12-05)
+
+Designed on a Claude Design canvas: "Aura Scanner layout", https://claude.ai/artifact/FXiaii1rYiL9rFtgws9WAB
+(page "New design"; page "Current version" breaks down the layout before this change, for comparison).
+
+## Layout
+- Big view (live picture or the selected page) with the inspector on its right (300 pt).
+- Bottom row: Live tile (always visible; crossed-out camera when the scanner is off), the page strip, and All / None /
+  Export ▾ at its right end. Status bar below.
+- Inspector, live picture selected: Scan options (Scan mode Book/Flat, Two shots per page, Scan + pedal note, scan
+  warning, Open Earlier Run… / Show Captures in Finder at the bottom). After shot 1 of 2: orange box, Scan Shot 2,
+  Discard Shot 1.
+- Inspector, page selected: Processing › Scan N (Book / Single sheet / Original, flatten, split, fingers, 2nd shot),
+  Straighten (text lines, Use marked lines, Mark Straight Lines…, Level the page, Angle), Adjust page (turn, reset,
+  brightness, contrast, crop insets, Remove Page…), processing notes, Copy Adjustments.
+
+## Decisions
+- Thumbnails: click selects one, Shift-click a range, ⌘-click adds/removes. The inspector edits the last clicked page.
+- Export ▾: PDF…, PDF with OCR…, PNG…; writes the selected pages, or all when none is selected; excluded pages never.
+- Exclude from Export (X over the thumbnail) keeps the page; Include in Export brings it back. Saved in captures.json.
+- Remove… asks first, then moves the page image to the Trash (and the capture's photos once no page of it is left).
+  No undo, no keyboard shortcut. Reprocessing leaves removed parts out (`Capture.removedParts`).
+- Copy / Paste Adjustments (⌘⇧C / ⌘⇧V, thumbnail menu): page edits plus the scan's processing options; marked lines
+  stay with their own photo. Changed scans are processed again.
+- Hold ⌥: show the original photo while held (replaces the Show original photo toggle).
+- Crop: handles on the page (corners/edges move a side, inside moves the frame); the inset sliders stay.
+- Marked lines: hover previews the start point, drag draws a 2-point line; click selects (thicker), click the selected
+  line to add a bend point, drag points; Delete removes; Done Marking or Esc ends. `useCues` turns them off without
+  deleting them.
+- Space scans from anywhere in the window and switches to the live picture.
+- Settings (Aura Scanner › Settings…): move runs older than N days to the Trash at launch (off by default); text
+  recognition languages for PDF with OCR (English, French, German, Spanish, Thai, Italian, Japanese, Chinese
+  Simplified; default English, German, Thai; at least one). Vision accepts all eight together (checked 2026-12-05).
+- Export dialogs open in the folder of the last export (Documents at first).
+- Dropped from the old sidebar: mode hint text, camera name/format and pedal count, global Remove fingers toggle
+  (new scans remove fingers; change it per scan).
