@@ -6,3 +6,6 @@ __pycache__/
 # Probe output and captures from the scanner are kept in Sample/ (commit what docs-dev refers to)
 # Raw scans (large): see Sample/scans/README.md
 Sample/scans/*/
+
+# Local double-click launcher (calls make run); not in git by the owner's choice
+/Ω build Aura Scanner.command

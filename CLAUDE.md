@@ -2,7 +2,7 @@
 
 Self-contained macOS app for the CZUR Aura overhead book scanner (USB 04fc:1101, UVC camera + vendor extension unit).
 No CZUR software or network needed. Status 2026-12-03: scanner connected; pedal, laser capture, book flattening, page split, finger removal and flat
-sheets work on the recorded scans (`docs-dev/flattening.md`). First in-app run of the new pipeline not yet verified.
+sheets work on the recorded scans (`docs-dev/flattening.md`). First in-app run of the new pipeline and the 2026-12-05 window layout (`docs-dev/ui-design.md`) not yet verified with the scanner.
 
 ## Read first
 - `docs-dev/WP0-research.md`: device facts, the decoded CZUR command set, feasibility, first-session checklist, decisions.
@@ -15,6 +15,7 @@ sheets work on the recorded scans (`docs-dev/flattening.md`). First in-app run o
   the device act (take photo, laser); read-only GET_CUR probes are fine.
 - CZUR Scanner.app may be run as a reference only with networking off; never sign in or enter a serial.
   Its root helper (`/Library/PrivilegedHelperTools/com.czur.device.helper`) may hold the device: quit CZUR Scanner first.
+- Repo: github.com/chatchavan/czur-aura-scanner (private). README is for Aura owners; keep it in step with the UI.
 - The app makes no network calls. Design docs go in `docs-dev/`. US English UI.
 
 ## Layout
@@ -32,8 +33,11 @@ sheets work on the recorded scans (`docs-dev/flattening.md`). First in-app run o
 - `Sources/aura`: CLI.
 
 ## Commands
-- `swift build`, `swift test --no-parallel` (49 tests, no hardware). After a build look for `error` in the output.
-- App: double-click `Ω build Aura Scanner.command` or `scripts/build-app.sh run [--camera C922]` -> `build/Aura Scanner.app`
+- `make help` lists the targets: `make app`, `make run [CAMERA=C922]`, `make test` (`swift test --no-parallel`, no
+  hardware), `make cli`, `make screenshots [RUN=<run folder>]` (README images in `docs/screenshots/`), `make clean`.
+  After a build look for `error` in the output.
+- App: `make run` -> `build/Aura Scanner.app` (via `scripts/build-app.sh`). `Ω build Aura Scanner.command` (calls
+  `make run`) is local only and git-ignored: the owner's exception to the global convention.
 - App icon: `swift scripts/make-icon.swift scripts/AppIcon.icns [docs-dev/app-icon-512.png]` (Lucide SVGs in `scripts/icon/`, ISC).
   (CLI inside at `Contents/Helpers/aura`). `--camera <name>` uses another webcam instead of the Aura.
 - Layout check without camera permission: `"build/Aura Scanner.app/Contents/MacOS/AuraScanner" --snapshot <dir> [--sample <folder of images>]`.
