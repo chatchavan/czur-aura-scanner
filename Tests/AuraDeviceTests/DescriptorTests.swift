@@ -5,22 +5,23 @@ import Testing
 struct DescriptorTests {
     static let fixtures = URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent("Fixtures")
 
-    /// A real UVC camera (Logitech C922), read with `aura descriptors --vid 0x046d --pid 0x085c --save`.
-    @Test func parsesC922() throws {
-        let bytes = [UInt8](try Data(contentsOf: Self.fixtures.appendingPathComponent("c922-configuration.bin")))
+    /// The real Aura's configuration descriptor, read with `aura descriptors --save` (also `Sample/aura-configuration.bin`).
+    @Test func parsesAura() throws {
+        let bytes = [UInt8](try Data(contentsOf: Self.fixtures.appendingPathComponent("aura-configuration.bin")))
         let c = try UVCConfiguration.parse(bytes)
         #expect(c.uvcVersion == 0x0100)
         #expect(c.totalLength == bytes.count)
         #expect(c.videoControlInterface == 0)
-        #expect(c.statusEndpoint?.address == 0x83)
-        #expect(c.extensionUnits.map(\.unitID) == [6, 8, 9, 10, 11, 12])
-        #expect(c.extensionUnits[0].guid == "23e49ed0-1178-4f31-ae52-d2fb8a8d3b48")
-        #expect(c.extensionUnits[0].selectors == Array(1...10))
+        #expect(c.statusEndpoint?.address == 0x81)
+        #expect(c.extensionUnits.map(\.unitID).sorted() == [1, 2])
+        let xu1 = try #require(c.extensionUnits.first { $0.unitID == 1 })
+        #expect(xu1.guid == "63610682-5070-49ab-b8cc-b3855e8d221d")
+        #expect(xu1.selectors.contains(0x10))   // the pedal
         #expect(c.streaming.count == 1)
         let mjpeg = try #require(c.streaming[0].formats.first { $0.kind == "MJPEG" })
-        #expect(mjpeg.frames.count == 17)
-        #expect(mjpeg.frames.contains { $0.size == .init(width: 1920, height: 1080) })
-        #expect(c.streaming[0].stillCaptureMethod == 0)
+        #expect(mjpeg.frames.count == 10)
+        #expect(mjpeg.frames.contains { $0.size == .init(width: 4320, height: 3240) })
+        #expect(c.streaming[0].stillCaptureMethod == 2)
     }
 
     /// A minimal Aura-like configuration: VideoControl with one extension unit offering selectors 1-31 and a

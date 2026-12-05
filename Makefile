@@ -16,8 +16,8 @@ help:  ## list the targets
 app:  ## build "build/Aura Scanner.app"
 	scripts/build-app.sh
 
-run:  ## build and open the app (CAMERA=C922 uses another webcam)
-	scripts/build-app.sh run $(if $(CAMERA),--camera "$(CAMERA)")
+run:  ## build and open the app
+	scripts/build-app.sh run
 
 test:  ## run the unit tests (no hardware needed)
 	swift test --no-parallel

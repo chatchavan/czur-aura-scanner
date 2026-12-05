@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds build/Aura Scanner.app from the SwiftPM package and ad-hoc signs it.
-# Usage: scripts/build-app.sh [run] [app arguments...]   (e.g. scripts/build-app.sh run --camera C922)
+# Usage: scripts/build-app.sh [run] [app arguments...]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 

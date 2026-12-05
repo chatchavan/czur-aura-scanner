@@ -31,5 +31,7 @@ let package = Package(
             ]),
         .testTarget(name: "AuraCoreTests", dependencies: ["AuraCore"], exclude: ["Fixtures"]),
         .testTarget(name: "AuraDeviceTests", dependencies: ["AuraDevice"], exclude: ["Fixtures"]),
+        // App model logic (selection, exclude/remove, paste, run files); no camera or window needed.
+        .testTarget(name: "AuraAppTests", dependencies: ["AuraApp", "AuraCore"]),
     ]
 )

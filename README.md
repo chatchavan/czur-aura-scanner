@@ -99,7 +99,7 @@ The app makes no network connections. Text recognition runs on your Mac.
 ## Limitations
 - The new window layout has not yet been tried with the scanner itself; please report what breaks.
 - Pressing the scanner's knob can disconnect it from USB; switch it to scanner mode again.
-- Only the Aura is supported. Another webcam works for testing: `make run CAMERA=C922`.
+- Only the CZUR Aura is supported.
 
 ## For developers
 Swift package: `Sources/AuraApp` (SwiftUI app), `Sources/AuraCore` (processing, export), `Sources/AuraDevice` (USB/UVC

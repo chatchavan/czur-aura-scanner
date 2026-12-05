@@ -31,28 +31,30 @@ sheets work on the recorded scans (`docs-dev/flattening.md`). First in-app run o
   `~/Library/Application Support/AuraScanner/captures/<run>/` with `captures.json` (captures, pages, edits): File >
   Open Run reopens a run. `--snapshot <dir> --sample <run folder>` renders a reopened run.
 - `Sources/aura`: CLI.
+- `Tests/AuraAppTests`: `AppModel` page logic on a temporary run (selection, exclude, remove, paste, old manifests,
+  cue and crop editing). Test seams in `AppModel`: `trash` (replaces moving files to the Trash) and `autoProcess = false`
+  (option changes don't reprocess). `Tests/AuraDeviceTests/Fixtures/aura-configuration.bin`: the Aura's real descriptor.
 
 ## Commands
-- `make help` lists the targets: `make app`, `make run [CAMERA=C922]`, `make test` (`swift test --no-parallel`, no
+- `make help` lists the targets: `make app`, `make run`, `make test` (`swift test --no-parallel`, no
   hardware), `make cli`, `make screenshots [RUN=<run folder>]` (README images in `docs/screenshots/`), `make clean`.
   After a build look for `error` in the output.
 - App: `make run` -> `build/Aura Scanner.app` (via `scripts/build-app.sh`). `Ω build Aura Scanner.command` (calls
-  `make run`) is local only and git-ignored: the owner's exception to the global convention.
+  `make run`) is local only and git-ignored: the owner's exception to the global convention. The CLI is inside at `Contents/Helpers/aura`.
 - App icon: `swift scripts/make-icon.swift scripts/AppIcon.icns [docs-dev/app-icon-512.png]` (Lucide SVGs in `scripts/icon/`, ISC).
-  (CLI inside at `Contents/Helpers/aura`). `--camera <name>` uses another webcam instead of the Aura.
 - Layout check without camera permission: `"build/Aura Scanner.app/Contents/MacOS/AuraScanner" --snapshot <dir> [--sample <folder of images>]`.
 - Test pages: `uv run --with pymupdf --with segno python -I scripts/make-test-pages.py` -> `Sample/targets/` (A4 PDF, A3 PDF with T8, `targets.json`
   with every feature in mm; README says what to scan).
 - CLI (read-only unless stated): `aura devices`, `aura descriptors [--save f.bin | --file f.bin]`, `aura formats`,
   `aura probe` (writes `Sample/probe-<date>/`), `aura get --selector 0x0a [--unit --length --request cur|len|info|min|max|def]`,
   `aura watch` (polls XU selectors, prints changes), `aura grab --out x.png [--size WxH]`,
-  `aura command take-photo --yes` (ACTIVE: ask the user first). `--vid/--pid` target another device (C922: 0x046d 0x085c).
+  `aura command take-photo --yes` (ACTIVE: ask the user first).
   `aura process --mode book|flat|raw [--no-flatten --no-split --no-deskew --no-text-lines --cue "x,y x,y"] --still s.png [--second s2.png --laser l.jpg --clean c.jpg] --out dir` (pipeline on files),
   `aura laser frame.jpg [--still s.png --overlay o.png --clean c.jpg]` (laser lines; overlay shows lines, segments,
   left-out red), `aura process ... --laser-gain --camera-height` (geometry fits), `sudo aura status --capture` (UVC status endpoint; detaches the camera).
 - Raw scans: `Sample/scans/` (git-ignored, see its README).
 
-## Verified without the Aura (2026-12-03, Logitech C922 as stand-in)
+## Verified facts (2026-12-03)
 - Control requests from a normal user process work (GET_DESCRIPTOR, XU GET_INFO/GET_LEN/GET_CUR, processing-unit brightness):
   no root, no exclusive open, no CZUR helper.
 - AVFoundation lists MJPEG sizes as `420v` formats (decoded); so the Aura's still size should show up in `aura formats`

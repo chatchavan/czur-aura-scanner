@@ -120,6 +120,10 @@ final class AppModel {
     /// Snapshot mode only: a still shown where the live picture goes (README screenshots without a camera).
     var liveStandIn: CGImage?
     var canScan: Bool { (session != nil || liveStandIn != nil) && !busy }
+    /// Moves a file to the Trash (tests record instead).
+    var trash: (URL) -> Bool = { (try? FileManager.default.trashItem(at: $0, resultingItemURL: nil)) != nil }
+    /// Process a capture again when its options change (tests turn this off).
+    var autoProcess = true
 
     // Work
     var mode: ScanMode = .book { didSet { firstShot = nil } }
@@ -178,12 +182,6 @@ final class AppModel {
     private(set) var firstShot: (n: Int, still: URL, laser: URL?, clean: URL?)?
     var waitingForSecondShot: Bool { firstShot != nil }
     private var captureCount = 0
-    /// Optional camera name to use instead of the Aura (testing with another webcam: --camera C922).
-    let cameraOverride: String? = {
-        let a = CommandLine.arguments
-        if let i = a.firstIndex(of: "--camera"), i + 1 < a.count { return a[i + 1] }
-        return nil
-    }()
 
     var selectedIndex: Int? { pages.firstIndex { $0.id == selection } }
     var selectedCapture: Capture? {
@@ -209,7 +207,7 @@ final class AppModel {
 
     func refreshDevice() {
         usbConnected = !USBDevice.list(vendorID: AuraIDs.vendorID, productID: AuraIDs.productID).isEmpty
-        let cam = Camera.find(cameraOverride)
+        let cam = Camera.find()
         if cam == nil, session != nil {
             session?.stop(); session = nil; cameraName = nil; formatText = ""
         }
@@ -352,7 +350,7 @@ final class AppModel {
     /// Throws away the first shot of a two-shot page (its files go to the Trash).
     func discardFirstShot() {
         guard let f = firstShot else { return }
-        for u in [f.still, f.laser, f.clean].compactMap({ $0 }) { try? FileManager.default.trashItem(at: u, resultingItemURL: nil) }
+        for u in [f.still, f.laser, f.clean].compactMap({ $0 }) { _ = trash(u) }
         firstShot = nil
         captureCount -= 1
         status = "Shot 1 discarded. Ready. Press the foot pedal or Space to scan."
@@ -392,7 +390,7 @@ final class AppModel {
                 var page = ScannedPage(rawURL: pu, dpi: dpi)
                 page.captureID = id
                 // edits and export choice carry over to the same part (e.g. the right page of a spread)
-                if let o = old.first(where: { $0.part == k + 1 }) ?? (old.count == out.pages.count - removed.count ? old[safe: fresh.count] : nil) {
+                if let o = Self.carriedOver(from: old, part: k + 1, index: fresh.count, newCount: out.pages.count - removed.count) {
                     page.adjustments = o.adjustments
                     page.excluded = o.excluded
                 }
@@ -435,6 +433,13 @@ final class AppModel {
         }
     }
 
+    /// The old page whose edits a newly processed page keeps: the same part (left/right page of a spread), else the
+    /// same position when the number of pages did not change (pages without part numbers).
+    static func carriedOver(from old: [ScannedPage], part: Int, index: Int, newCount: Int) -> ScannedPage? {
+        if let o = old.first(where: { $0.part == part }) { return o }
+        return old.count == newCount ? old[safe: index] : nil
+    }
+
     /// Changes the processing options of the selected page's capture and processes it again.
     func updateCaptureOptions(_ change: (inout CaptureOptions) -> Void) {
         guard let c = selectedCapture else { return }
@@ -447,7 +452,7 @@ final class AppModel {
         change(&o)
         guard o != captures[i].options else { return }
         captures[i].options = o
-        Task { await process(id) }
+        if autoProcess { Task { await process(id) } }
     }
 
     // MARK: Straight-line cues
@@ -722,23 +727,20 @@ final class AppModel {
     /// Removes pages for good: their images go to the Trash, and so do a capture's photos once none of its pages
     /// is left. Processing a capture again leaves the removed parts out.
     func removePages(_ ids: [ScannedPage.ID]) {
-        let fm = FileManager.default
         let gone = pages.filter { ids.contains($0.id) }
         guard !gone.isEmpty else { return }
         let firstIndex = pages.firstIndex { ids.contains($0.id) } ?? 0
         if markingCues { stopMarking() }
         pages.removeAll { ids.contains($0.id) }
         let inRun = { (u: URL) in u.deletingLastPathComponent().standardizedFileURL == self.workDir.standardizedFileURL }
-        for p in gone where inRun(p.rawURL) { try? fm.trashItem(at: p.rawURL, resultingItemURL: nil) }
+        for p in gone where inRun(p.rawURL) { _ = trash(p.rawURL) }
         for cid in Set(gone.compactMap(\.captureID)) {
             guard let ci = captures.firstIndex(where: { $0.id == cid }) else { continue }
             if pages.contains(where: { $0.captureID == cid }) {
                 captures[ci].removedParts = Array(Set((captures[ci].removedParts ?? []) + gone.filter { $0.captureID == cid }.compactMap(\.part))).sorted()
             } else {
                 let c = captures[ci]
-                for u in [c.still, c.second, c.laser, c.clean].compactMap({ $0 }) where inRun(u) {
-                    try? fm.trashItem(at: u, resultingItemURL: nil)
-                }
+                for u in [c.still, c.second, c.laser, c.clean].compactMap({ $0 }) where inRun(u) { _ = trash(u) }
                 captures.remove(at: ci)
             }
         }
@@ -798,21 +800,33 @@ final class AppModel {
         refreshSelectedPreview()
     }
 
+    /// The image last shown in the big view, scaled to preview size once: slider changes re-render this copy instead
+    /// of decoding the page file each time (112 ms -> 9 ms a step for a 1771x2673 page).
+    private var workingImage: (url: URL, image: CGImage)?
+
+    private func working(_ url: URL) -> CGImage? {
+        if let w = workingImage, w.url == url { return w.image }
+        guard let raw = try? PageEditor.loadImage(url) else { return nil }
+        let img = PageEditor.render(raw, PageAdjustments(), maxSide: 1600) ?? raw
+        workingImage = (url, img)
+        return img
+    }
+
     private func refreshSelectedPreview() {
-        if showOriginal, let c = selectedCapture, let photo = try? PageEditor.loadImage(c.still) {
-            selectedPreview = PageEditor.render(photo, PageAdjustments(), maxSide: 1600)
+        if showOriginal, let c = selectedCapture, let photo = working(c.still) {
+            selectedPreview = photo
             previewIsOriginal = true
             return
         }
         previewIsOriginal = false
-        guard let i = selectedIndex, let raw = try? PageEditor.loadImage(pages[i].rawURL) else {
+        guard let i = selectedIndex, let img = working(pages[i].rawURL) else {
             selectedPreview = nil; return
         }
         // the big preview shows the whole page; the crop is drawn over it (cropping in the preview looked like zoom)
         var uncropped = pages[i].adjustments
         uncropped.crop = CGRect(x: 0, y: 0, width: 1, height: 1)
-        selectedPreview = PageEditor.render(raw, uncropped, maxSide: 1600)
-        pages[i].thumbnail = PageEditor.render(raw, pages[i].adjustments, maxSide: 240)
+        selectedPreview = PageEditor.render(img, uncropped, maxSide: 1600)
+        pages[i].thumbnail = PageEditor.render(img, pages[i].adjustments, maxSide: 240)
     }
 
     /// Pages an export writes: the selected ones (or all when none is selected), without excluded pages.
@@ -911,7 +925,7 @@ final class AppModel {
         var n = 0
         for dir in dirs where dir.hasDirectoryPath && dir.standardizedFileURL != workDir.standardizedFileURL
             && Self.creationDate(dir) < limit {
-            if (try? fm.trashItem(at: dir, resultingItemURL: nil)) != nil { n += 1 }
+            if trash(dir) { n += 1 }
         }
         if n > 0 {
             ScanLog.shared.write("app", "moved \(n) runs older than \(days) days to the Trash")

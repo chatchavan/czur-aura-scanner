@@ -1,0 +1,220 @@
+import AppKit
+import AuraCore
+import Foundation
+import Testing
+@testable import AuraApp
+
+/// A run folder with two captures: scan 1 split into two pages, scan 2 one page. Tiny images, no camera.
+@MainActor
+enum RunFixture {
+    static func image() -> CGImage {
+        let ctx = CGContext(data: nil, width: 40, height: 30, bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.setFillColor(CGColor(gray: 0.9, alpha: 1)); ctx.fill(CGRect(x: 0, y: 0, width: 40, height: 30))
+        return ctx.makeImage()!
+    }
+
+    /// `manifest` replaces the generated captures.json (for old formats).
+    static func make(manifest: String? = nil) throws -> (dir: URL, model: AppModel, trashed: TrashLog) {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("aura-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let img = image()
+        for f in ["capture-001.png", "capture-002.png", "page-001-1-v1.png", "page-001-2-v1.png", "page-002-1-v1.png"] {
+            try PageEditor.write(img, to: dir.appendingPathComponent(f))
+        }
+        if let manifest {
+            try manifest.write(to: dir.appendingPathComponent("captures.json"), atomically: true, encoding: .utf8)
+        } else {
+            let c1 = Capture(number: 1, still: dir.appendingPathComponent("capture-001.png"), options: CaptureOptions(mode: .book), version: 1)
+            var c2 = Capture(number: 2, still: dir.appendingPathComponent("capture-002.png"), options: CaptureOptions(mode: .book), version: 1)
+            c2.options.cues = [[CGPoint(x: 0.1, y: 0.2), CGPoint(x: 0.8, y: 0.2)]]
+            let pages = [("page-001-1-v1.png", c1.id), ("page-001-2-v1.png", c1.id), ("page-002-1-v1.png", c2.id)].map {
+                RunManifest.Page(file: $0.0, captureID: $0.1, adjustments: PageAdjustments(), dpi: 300)
+            }
+            try JSONEncoder().encode(RunManifest(captures: [c1, c2], pages: pages)).write(to: dir.appendingPathComponent("captures.json"))
+        }
+        let model = AppModel()
+        model.autoProcess = false
+        let log = TrashLog()
+        model.trash = { log.names.append($0.lastPathComponent); return true }
+        model.openRun(dir)
+        return (dir, model, log)
+    }
+}
+
+@MainActor
+final class TrashLog { var names: [String] = [] }
+
+@MainActor
+struct AppModelTests {
+    @Test func pagePartFromFileName() {
+        #expect(ScannedPage(rawURL: URL(fileURLWithPath: "/r/page-003-2-v4.png"), dpi: 300).part == 2)
+        #expect(ScannedPage(rawURL: URL(fileURLWithPath: "/r/capture-001.png"), dpi: 300).part == nil)
+        #expect(ScannedPage(rawURL: URL(fileURLWithPath: "/r/scan-page-1.png"), dpi: 300).part == nil)
+    }
+
+    @Test func opensRunWithPagesAndCaptures() throws {
+        let f = try RunFixture.make()
+        #expect(f.model.captures.count == 2)
+        #expect(f.model.pages.map(\.rawURL.lastPathComponent) == ["page-001-1-v1.png", "page-001-2-v1.png", "page-002-1-v1.png"])
+        #expect(f.model.selection == f.model.pages[0].id)
+    }
+
+    /// A manifest written before straightenText, cues, useCues, removedParts and excluded existed.
+    @Test func opensOldManifest() throws {
+        let id = UUID()
+        let json = """
+        {"captures":[{"id":"\(id)","number":1,"still":"file:///old/place/capture-001.png","options":{"mode":"book","flatten":false},
+          "notes":[],"warnings":[],"version":1}],
+         "pages":[{"file":"page-001-1-v1.png","captureID":"\(id)","adjustments":{"quarterTurns":0,"straightenDegrees":0,
+          "crop":[[0,0],[1,1]],"brightness":0,"contrast":1},"dpi":300}]}
+        """
+        let f = try RunFixture.make(manifest: json)
+        let c = try #require(f.model.captures.first)
+        #expect(c.options.flatten == false)
+        #expect(c.options.straightenText && c.options.useCues && c.options.removeFingers && c.options.straighten)
+        #expect(c.options.cues.isEmpty)
+        #expect(c.removedParts == nil)
+        #expect(c.still == f.dir.appendingPathComponent("capture-001.png"))   // moved folder: files found next to the manifest
+        #expect(f.model.pages.count == 1 && f.model.pages[0].excluded == false)
+    }
+
+    @Test func clickSelection() throws {
+        let m = try RunFixture.make().model
+        let (p1, p2, p3) = (m.pages[0].id, m.pages[1].id, m.pages[2].id)
+        m.click(p2, modifiers: [])
+        #expect(m.selectedIDs == [p2] && m.selection == p2)
+        m.click(p3, modifiers: .shift)
+        #expect(m.selectedIDs == [p2, p3] && m.selection == p3)
+        m.click(p1, modifiers: .command)
+        #expect(m.selectedIDs == [p1, p2, p3] && m.selection == p1)
+        m.click(p1, modifiers: .command)
+        #expect(m.selectedIDs == [p2, p3] && m.selection == p3)
+        m.click(p1, modifiers: .shift)   // range from the last ⌘-click (p1)
+        #expect(m.selectedIDs == [p1])
+        m.selectAll()
+        #expect(m.selectedIDs.count == 3 && m.selection != nil)
+        #expect(m.status == "3 pages selected")
+        m.selectNone()
+        #expect(m.selectedIDs.isEmpty && m.selection == nil)
+    }
+
+    @Test func menuTargets() throws {
+        let m = try RunFixture.make().model
+        let (p1, p2, p3) = (m.pages[0].id, m.pages[1].id, m.pages[2].id)
+        m.click(p1, modifiers: []); m.click(p2, modifiers: .command)
+        #expect(m.targets(for: p1) == [p1, p2])
+        #expect(m.targets(for: p3) == [p3])   // right-click outside the selection acts on that page only
+    }
+
+    @Test func excludedPagesAreLeftOutOfExport() async throws {
+        let f = try RunFixture.make()
+        let m = f.model
+        let (p1, p2, p3) = (m.pages[0].id, m.pages[1].id, m.pages[2].id)
+        m.setExcluded([p2], true)
+        m.selectNone()
+        #expect(m.exportPages.map(\.id) == [p1, p3])   // nothing selected: all pages
+        m.click(p2, modifiers: []); m.click(p3, modifiers: .command)
+        #expect(m.exportPages.map(\.id) == [p3])       // selected pages only
+        try await Task.sleep(for: .milliseconds(800))  // saved after edits settle
+        let saved = try #require(AppModel.readManifest(f.dir))
+        #expect(saved.pages.map { $0.excluded ?? false } == [false, true, false])
+        m.setExcluded([p2], false)
+        #expect(!m.pages[1].excluded)
+    }
+
+    @Test func removingOnePageOfASpreadKeepsThePhoto() throws {
+        let f = try RunFixture.make()
+        let m = f.model
+        let c1 = m.captures[0].id
+        m.removePages([m.pages[1].id])
+        #expect(f.trashed.names == ["page-001-2-v1.png"])
+        #expect(m.pages.count == 2)
+        #expect(m.captures.first { $0.id == c1 }?.removedParts == [2])
+        let saved = try #require(AppModel.readManifest(f.dir))
+        #expect(saved.pages.count == 2)
+        #expect(saved.captures.first { $0.id == c1 }?.removedParts == [2])
+    }
+
+    @Test func removingTheLastPageOfAScanTrashesItsPhoto() throws {
+        let f = try RunFixture.make()
+        let m = f.model
+        m.removePages([m.pages[2].id])
+        #expect(Set(f.trashed.names) == ["page-002-1-v1.png", "capture-002.png"])
+        #expect(m.captures.count == 1)
+        #expect(m.selection == m.pages.last?.id)
+    }
+
+    @Test func pasteCopiesAdjustmentsAndOptionsButNotMarkedLines() throws {
+        let m = try RunFixture.make().model
+        let (p1, p3) = (m.pages[0].id, m.pages[2].id)
+        m.select(p1)
+        m.updateAdjustments { $0.brightness = 0.2; $0.quarterTurns = 1 }
+        m.updateCaptureOptions { $0.useSecondShot = false; $0.split = false }
+        m.copyAdjustments()
+        m.select(p3)
+        #expect(m.canPaste)
+        m.pasteAdjustments(to: [p3])
+        let page3 = try #require(m.pages.first { $0.id == p3 })
+        #expect(page3.adjustments.brightness == 0.2 && page3.adjustments.quarterTurns == 1)
+        let c2 = m.captures[1]
+        #expect(c2.options.useSecondShot == false && c2.options.split == false)
+        #expect(c2.options.cues.count == 1)   // its own marked line stays
+    }
+
+    @Test func editsCarryOverToTheSamePart() {
+        func page(_ name: String, brightness: Double) -> ScannedPage {
+            var p = ScannedPage(rawURL: URL(fileURLWithPath: "/r/\(name)"), dpi: 300)
+            p.adjustments.brightness = brightness
+            return p
+        }
+        let old = [page("page-001-1-v1.png", brightness: 0.1), page("page-001-2-v1.png", brightness: 0.2)]
+        #expect(AppModel.carriedOver(from: old, part: 2, index: 0, newCount: 1)?.adjustments.brightness == 0.2)
+        #expect(AppModel.carriedOver(from: [old[0]], part: 2, index: 0, newCount: 2) == nil)
+        let unnamed = [page("a.png", brightness: 0.3), page("b.png", brightness: 0.4)]
+        #expect(AppModel.carriedOver(from: unnamed, part: 2, index: 1, newCount: 2)?.adjustments.brightness == 0.4)
+        #expect(AppModel.carriedOver(from: unnamed, part: 1, index: 0, newCount: 1) == nil)
+    }
+
+    @Test func markedLineEditing() throws {
+        let m = try RunFixture.make().model
+        m.select(m.pages[2].id)
+        m.startMarking()
+        #expect(m.markingCues && m.previewIsOriginal)
+        m.setCues(m.selectedCapture!.options.cues + [[CGPoint(x: -0.2, y: 0.5), CGPoint(x: 1.3, y: 0.5)]])
+        #expect(m.selectedCapture?.options.cues.last == [CGPoint(x: 0, y: 0.5), CGPoint(x: 1, y: 0.5)])   // clamped
+        m.selectedCue = 0
+        m.deleteSelectedCue()
+        #expect(m.selectedCapture?.options.cues.count == 1 && m.selectedCue == nil)
+        m.select(m.pages[0].id)   // another scan ends marking
+        #expect(!m.markingCues && !m.previewIsOriginal)
+    }
+
+    @Test func cropClamping() {
+        let moved = CropEditor.clamped(CGRect(x: 0.7, y: -0.1, width: 0.5, height: 0.5), moving: CGSize(width: 0.5, height: 0.5))
+        #expect(moved == CGRect(x: 0.5, y: 0, width: 0.5, height: 0.5))
+        let resized = CropEditor.clamped(CGRect(x: 0.6, y: 0.2, width: 0.02, height: 0.7), moving: CGSize(width: 1, height: 1))
+        #expect(resized.minX == 0.45)                 // insets at most 45 %
+        #expect(abs(resized.maxX - 0.62) < 1e-9)       // right side unchanged
+        #expect(resized.minY == 0.2 && abs(resized.maxY - 0.9) < 1e-9)
+    }
+
+    @Test func nearestSegmentOfALine() throws {
+        let line = [CGPoint(x: 0, y: 0), CGPoint(x: 100, y: 0), CGPoint(x: 100, y: 100)]
+        let s = try #require(CueEditor.nearestSegment(line, to: CGPoint(x: 103, y: 60)))
+        #expect(s.index == 1 && abs(s.distance - 3) < 1e-9)
+        #expect(CueEditor.nearestSegment([CGPoint(x: 1, y: 1)], to: .zero) == nil)
+    }
+
+    @Test func ocrLanguagesFromSettings() {
+        let d = UserDefaults.standard, key = AppModel.ocrLanguagesKey
+        let before = d.string(forKey: key)
+        defer { if let before { d.set(before, forKey: key) } else { d.removeObject(forKey: key) } }
+        d.removeObject(forKey: key)
+        #expect(AppModel.ocrLanguages == ["en-US", "de-DE", "th-TH"])
+        d.set("th-TH,xx-XX,en-US", forKey: key)
+        #expect(AppModel.ocrLanguages == ["en-US", "th-TH"])   // shown order, unknown codes dropped
+        d.set("", forKey: key)
+        #expect(AppModel.ocrLanguages == ["en-US"])            // never empty
+    }
+}
