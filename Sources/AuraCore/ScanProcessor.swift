@@ -87,7 +87,8 @@ public enum ScanProcessor {
                 flatSheet = flat.gutterX == nil && flat.maxHeightMM < flatSheetMM
                 notes.append(String(format: "flattened (page up to %.0f mm high)", flat.maxHeightMM))
                 if flat.textLines > 0 || flat.cues > 0 {
-                    let what = [flat.textLines > 0 ? "\(flat.textLines) text lines" : nil, flat.cues > 0 ? "\(flat.cues) marked lines" : nil]
+                    let what = [flat.textLines > 0 ? "\(flat.textLines) text line\(flat.textLines == 1 ? "" : "s")" : nil,
+                                flat.cues > 0 ? "\(flat.cues) marked line\(flat.cues == 1 ? "" : "s")" : nil]
                         .compactMap { $0 }.joined(separator: " and ")
                     notes.append(String(format: "straightened along %@ (up to %.0f px)", what, flat.textShift))
                 }

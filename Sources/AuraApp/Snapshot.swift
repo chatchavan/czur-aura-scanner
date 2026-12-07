@@ -75,7 +75,7 @@ enum Snapshot {
         if FileManager.default.fileExists(atPath: still.path), FileManager.default.fileExists(atPath: laser.path), !model.pages.isEmpty {
             var cap = Capture(number: 1, still: still, laser: laser, options: CaptureOptions(mode: .book))
             cap.options.cues = [[CGPoint(x: 0.1, y: 0.25), CGPoint(x: 0.25, y: 0.24), CGPoint(x: 0.42, y: 0.235)]]
-            cap.notes = ["flattened (page up to 38 mm high)", "straightened along 1 marked lines (up to 8 px)"]
+            cap.notes = ["flattened (page up to 38 mm high)", "straightened along 1 marked line (up to 8 px)"]
             model.captures = [cap]
             model.pages[0].captureID = cap.id
             model.select(model.pages[0].id)

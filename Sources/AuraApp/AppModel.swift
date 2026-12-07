@@ -210,6 +210,10 @@ final class AppModel {
         pollTimer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refreshDevice() }
         }
+        // runs copied into the captures folder while the app runs show up in Open Recent Run
+        NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.refreshRecentRuns() }
+        }
     }
 
     func refreshDevice() {

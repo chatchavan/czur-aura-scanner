@@ -18,12 +18,7 @@ struct AuraScannerApp: App {
                 Button("Open Earlier Run…") { model.chooseRun() }
                     .keyboardShortcut("o")
                     .disabled(model.busy)
-                Menu("Open Recent Run") {
-                    ForEach(model.recentRuns.prefix(12)) { r in
-                        Button(r.title) { model.openRun(r.url) }
-                    }
-                }
-                .disabled(model.busy || model.recentRuns.isEmpty)
+                RecentRunsMenu(model: model)
             }
             CommandGroup(after: .pasteboard) {
                 Divider()
@@ -38,6 +33,21 @@ struct AuraScannerApp: App {
         Settings {
             SettingsView()
         }
+    }
+}
+
+/// File > Open Recent Run. A view of its own so it follows `model.recentRuns`: a `Commands` body read directly
+/// is not redrawn when the list changes (bug found 2026-12-07: new runs showed only after a relaunch).
+struct RecentRunsMenu: View {
+    let model: AppModel
+
+    var body: some View {
+        Menu("Open Recent Run") {
+            ForEach(model.recentRuns.prefix(12)) { r in
+                Button(r.title) { model.openRun(r.url) }
+            }
+        }
+        .disabled(model.busy || model.recentRuns.isEmpty)
     }
 }
 

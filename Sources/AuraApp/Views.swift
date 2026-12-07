@@ -281,6 +281,7 @@ struct Thumbnail: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(page.excluded ? "Page \(number), excluded from export" : "Page \(number)")
         .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction { model.click(page.id, modifiers: []) }
     }
 
     @ViewBuilder private var menu: some View {
