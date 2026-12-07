@@ -8,7 +8,8 @@ import SwiftUI
 enum Snapshot {
     static func run(to dir: URL, sample: URL?) {
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        _ = NSApplication.shared
+        // light by default so README images don't change with the Mac's appearance; AURA_SNAPSHOT_DARK=1 for dark
+        NSApplication.shared.appearance = NSAppearance(named: ProcessInfo.processInfo.environment["AURA_SNAPSHOT_DARK"] == nil ? .aqua : .darkAqua)
         let model = AppModel()
         model.status = "Connect the Aura by USB and switch it to scanner mode (short press on the knob)."
         render(ContentView(model: model), to: dir.appendingPathComponent("1-empty.png"))

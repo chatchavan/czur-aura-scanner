@@ -257,4 +257,20 @@ struct AppModelTests {
         #expect(model.recentRuns.map(\.url.lastPathComponent) == ["copied-run"])
         #expect(model.recentRuns.first?.scans == 2)
     }
+
+    /// Processing many scans at once is limited (memory, see docs-dev/performance.md).
+    @Test func processingRunsAtMostTheLimitAtOnce() async throws {
+        let saved = AppModel.maxParallelJobs
+        AppModel.maxParallelJobs = 1
+        defer { AppModel.maxParallelJobs = saved }
+        let f = try RunFixture.make()
+        let ids = f.model.captures.map(\.id)
+        await withTaskGroup(of: Void.self) { g in
+            for id in ids { g.addTask { await f.model.process(id) } }
+        }
+        #expect(f.model.peakRunningJobs == 1)
+        #expect(f.model.processing.isEmpty)
+        #expect(f.model.captures.allSatisfy { !$0.notes.isEmpty }, "both scans processed: \(f.model.status)")
+        #expect(f.model.captures.allSatisfy { $0.version == 2 })
+    }
 }

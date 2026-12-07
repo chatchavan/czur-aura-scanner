@@ -395,6 +395,26 @@ final class AppModel {
 
     /// Processes one capture with its current options and replaces its pages (edits are kept when the number of
     /// pages stays the same). Raw photos are only read.
+    /// At most this many scans are processed at once (each needs up to about 350 MB; 48 at once peaked at 2.7 GB).
+    static var maxParallelJobs = 4
+    private var runningJobs = 0
+    private var jobWaiters: [CheckedContinuation<Void, Never>] = []
+    /// Most jobs that ran at once (for tests).
+    private(set) var peakRunningJobs = 0
+
+    private func acquireJob() async {
+        if runningJobs < Self.maxParallelJobs {
+            runningJobs += 1
+            peakRunningJobs = max(peakRunningJobs, runningJobs)
+            return
+        }
+        await withCheckedContinuation { jobWaiters.append($0) }   // releaseJob hands its slot over
+    }
+
+    private func releaseJob() {
+        if jobWaiters.isEmpty { runningJobs -= 1 } else { jobWaiters.removeFirst().resume() }
+    }
+
     func process(_ id: Capture.ID, isNew: Bool = false) async {
         guard let ci = captures.firstIndex(where: { $0.id == id }) else { return }
         captures[ci].version += 1
@@ -402,6 +422,10 @@ final class AppModel {
         processing.insert(id)
         defer { if captures.first(where: { $0.id == id })?.version == version { processing.remove(id) } }
         status = "Processing scan \(cap.number)…"
+        await acquireJob()
+        defer { releaseJob() }
+        // a newer request for this scan came in while waiting: only that one runs
+        guard captures.first(where: { $0.id == id })?.version == version else { return }
         do {
             let o = cap.options
             let (out, dpi) = try await Task.detached { () throws -> (ScanProcessor.Output, Int) in
