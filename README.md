@@ -43,7 +43,8 @@ Other targets: `make help`.
 2. Connect the Aura by USB and switch it on, then **short-press the knob** to put it in scanner mode (a long press or
    a second press can drop the USB connection).
 3. Allow **camera access** when macOS asks. If you said no: System Settings › Privacy & Security › Camera.
-4. The live picture appears. The status bar says *Ready* when you can scan.
+4. The live picture appears. The status bar says *Ready* when you can scan. If it stays black, switch the Aura off and
+   on and short-press the knob again; the app picks it up without restarting.
 
 ## Scanning a book
 1. Choose **Scan mode: Book**. Open the book on the black mat, the spine under the middle line.
@@ -98,7 +99,9 @@ Click a thumbnail to see the page and its options on the right:
 The app makes no network connections. Text recognition runs on your Mac.
 
 ## Limitations
-- The new window layout has not yet been tried with the scanner itself; please report what breaks.
+- Pages with large red or orange pictures are harder for the laser lines: if a spread comes out distorted, scan it
+  again or set its processing to *Single sheet*.
+- The foot pedal can't be detected until you press it.
 - Pressing the scanner's knob can disconnect it from USB; switch it to scanner mode again.
 - Only the CZUR Aura is supported.
 

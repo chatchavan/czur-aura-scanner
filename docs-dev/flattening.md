@@ -182,7 +182,8 @@ A spread with a large orange and blue illustration on the left page:
   removed).
 - **Finger fill** used one paper colour per row (the bright end of the whole row): white over a blue margin. Now per
   column, blended from the bright end of 15 unmasked pixels above and below the finger. Fingers covered in both shots
-  of a two-shot scan fall back to this fill.
+  of a two-shot scan fall back to this fill. The mask grows by w/150 (was w/300: a thin rim of fingertip edge stayed
+  on T6). Averaging the fill over neighbouring columns was tried and left grey bands: per column it stays.
 - **Hands with subtraction** (run 130244Z scan 2, two shots): the hands moved between the laser-off and the laser
   frame, so subtraction kept them and the lines latched onto skin. Skin (below 0.6 saturation, from the photo taken
   with the laser frame) is now greyed out of the laser-only image. The spine tilt then read 59.5°: tilts over 20° are

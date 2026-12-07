@@ -1,8 +1,10 @@
 # CZUR Aura scanner (native macOS app)
 
 Self-contained macOS app for the CZUR Aura overhead book scanner (USB 04fc:1101, UVC camera + vendor extension unit).
-No CZUR software or network needed. Status 2026-12-03: scanner connected; pedal, laser capture, book flattening, page split, finger removal and flat
-sheets work on the recorded scans (`docs-dev/flattening.md`). First in-app run of the new pipeline and the 2026-12-05 window layout (`docs-dev/ui-design.md`) not yet verified with the scanner.
+No CZUR software or network needed. Status 2026-12-07: the 2026-12-05 window layout (`docs-dev/ui-design.md`) ran with the scanner:
+Book and Flat scans, pedal, Space, two shots, CZUR warning, live-picture recovery work. Fixes from that session (colored print,
+hands, finger fill) are checked on the recorded runs only (`docs-dev/flattening.md`, "Colored print"). Regression tests:
+`Tests/AuraCoreTests/ColoredPrintTests.swift`.
 
 ## Read first
 - `docs-dev/WP0-research.md`: device facts, the decoded CZUR command set, feasibility, first-session checklist, decisions.

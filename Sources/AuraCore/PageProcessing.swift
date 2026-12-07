@@ -198,7 +198,8 @@ public enum PageProcessing {
                 for (x, a) in colMin { for y in a...colMax[x]! { keep[y * w + x] = 1 } }
             }
         }
-        keep = Morphology.dilate(keep, w, h, radius: max(3, w / 300))
+        // generous: the fingertip's edge and shadow lie just outside the skin colour (a thin rim stayed at w / 300)
+        keep = Morphology.dilate(keep, w, h, radius: max(3, w / 150))
         // Fill from the surroundings, per column: the colour just above and just below the finger (the bright end of
         // 15 unmasked pixels: paper, not ink), blended across it. A colour per whole row painted white over blue
         // margins (magazine, 2026-12-07).
@@ -221,12 +222,11 @@ public enum PageProcessing {
                 guard keep[y * w + x] == 1 else { y += 1; continue }
                 let y0 = y
                 while y < h && keep[y * w + x] == 1 { y += 1 }
-                let y1 = y   // run y0..<y1
                 let above = around(x, stride(from: y0 - 1, to: max(-1, y0 - 1 - 4 * win), by: -1))
-                let below = around(x, stride(from: y1, to: min(h, y1 + 4 * win), by: 1))
+                let below = around(x, stride(from: y, to: min(h, y + 4 * win), by: 1))
                 guard let a = above ?? below, let b = below ?? above else { continue }
-                for yy in y0..<y1 {
-                    let t = Double(yy - y0 + 1) / Double(y1 - y0 + 1)
+                for yy in y0..<y {
+                    let t = Double(yy - y0 + 1) / Double(y - y0 + 1)
                     let i = (yy * w + x) * 4
                     bmp.pixels[i] = UInt8(Double(a.0) * (1 - t) + Double(b.0) * t)
                     bmp.pixels[i + 1] = UInt8(Double(a.1) * (1 - t) + Double(b.1) * t)

@@ -225,4 +225,15 @@ struct AppModelTests {
         #expect(helper.helperRunning && !helper.appRunning && helper.any)
         #expect(!CZURCheck.isCZURApp(bundleID: "com.czur.device.helper"))
     }
+
+    /// SwiftUI redraws a thumbnail only if its page compares unequal: a new thumbnail must count (blank page 2, 2026-12-07).
+    @Test func newThumbnailMakesThePageUnequal() throws {
+        var a = ScannedPage(rawURL: URL(fileURLWithPath: "/tmp/page-001-2-v1.png"), dpi: 300)
+        let b = a
+        a.thumbnail = try #require(Bitmap(width: 2, height: 2, pixels: [UInt8](repeating: 200, count: 16)).cgImage())
+        #expect(a != b)
+        var c = a
+        c.thumbnail = a.thumbnail
+        #expect(a == c)
+    }
 }
