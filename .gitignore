@@ -9,3 +9,7 @@ Sample/scans/*/
 
 # Local double-click launcher (calls make run); not in git by the owner's choice
 /Ω build Aura Scanner.command
+
+# CZUR's own material, kept locally only (not redistributable): the manual and the XU calls read from CZUR Scanner
+/References/
+/docs-dev/czur-5.5.1-xu-calls.txt
