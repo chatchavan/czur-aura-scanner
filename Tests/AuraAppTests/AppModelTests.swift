@@ -236,4 +236,25 @@ struct AppModelTests {
         c.thumbnail = a.thumbnail
         #expect(a == c)
     }
+
+    /// A run copied into the captures folder while the app runs shows up after a refresh (bug found 2026-12-07).
+    @Test func recentRunsPickUpACopiedRun() throws {
+        let saved = AppModel.runsDir
+        let runs = FileManager.default.temporaryDirectory.appendingPathComponent("aura-runs-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: runs, withIntermediateDirectories: true)
+        AppModel.runsDir = runs
+        defer { AppModel.runsDir = saved; try? FileManager.default.removeItem(at: runs) }
+
+        let model = AppModel()
+        model.refreshRecentRuns()
+        #expect(model.recentRuns.isEmpty)
+
+        let f = try RunFixture.make()
+        let copy = runs.appendingPathComponent("copied-run", isDirectory: true)
+        try FileManager.default.copyItem(at: f.dir, to: copy)
+        try FileManager.default.createDirectory(at: runs.appendingPathComponent("empty-run"), withIntermediateDirectories: true)
+        model.refreshRecentRuns()
+        #expect(model.recentRuns.map(\.url.lastPathComponent) == ["copied-run"])
+        #expect(model.recentRuns.first?.scans == 2)
+    }
 }

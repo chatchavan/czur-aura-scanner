@@ -163,8 +163,8 @@ final class AppModel {
     /// Preview of the selected page with its adjustments (scaled down).
     var selectedPreview: CGImage?
 
-    /// All runs: ~/Library/Application Support/AuraScanner/captures/<run>/
-    static let runsDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    /// All runs: ~/Library/Application Support/AuraScanner/captures/<run>/ (tests point it at a temporary folder).
+    static var runsDir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         .appendingPathComponent("AuraScanner/captures", isDirectory: true)
     /// Raw captures of this run; the folder is made on the first scan (no empty folders per launch).
     private(set) var workDir: URL = AppModel.newRunDir()
