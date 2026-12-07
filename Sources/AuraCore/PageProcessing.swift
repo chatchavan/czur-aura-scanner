@@ -7,18 +7,20 @@ public enum PageProcessing {
 
     /// Bounding box of the bright page area inside `r` (columns/rows where more than `fraction` of pixels are
     /// brighter than the Otsu threshold between paper and mat).
+    /// Paper is told from the black mat by its brightest channel, not luma: a saturated blue or orange page has a
+    /// low luma and was cut away (magazine, 2026-12-07).
     public static func paperBounds(_ bmp: Bitmap, in r: PixelRect? = nil, fraction: Double = 0.35) -> PixelRect? {
         let r = r ?? PixelRect(x: 0, y: 0, width: bmp.width, height: bmp.height)
         guard r.width > 4, r.height > 4 else { return nil }
         var hist = [Int](repeating: 0, count: 256)
         let step = 4
         for y in stride(from: r.y, to: r.y + r.height, by: step) {
-            for x in stride(from: r.x, to: r.x + r.width, by: step) { hist[bmp.luma(at: (y * bmp.width + x) * 4)] += 1 }
+            for x in stride(from: r.x, to: r.x + r.width, by: step) { hist[bmp.value(at: (y * bmp.width + x) * 4)] += 1 }
         }
         let t = Int(BookFlattener.otsu(hist))
         var cols = [Int](repeating: 0, count: r.width), rows = [Int](repeating: 0, count: r.height)
         for y in stride(from: r.y, to: r.y + r.height, by: 2) {
-            for x in stride(from: r.x, to: r.x + r.width, by: 2) where bmp.luma(at: (y * bmp.width + x) * 4) > t {
+            for x in stride(from: r.x, to: r.x + r.width, by: 2) where bmp.value(at: (y * bmp.width + x) * 4) > t {
                 cols[x - r.x] += 1; rows[y - r.y] += 1
             }
         }
@@ -128,6 +130,9 @@ public enum PageProcessing {
     @inline(__always)
     static func isCot(_ r: Int, _ g: Int, _ b: Int) -> Bool { r > 140 && g > 140 && Double(b) < 0.65 * Double(g) }
 
+    /// Finger regions larger than this share of the page, or more saturated than this on average, are printed artwork.
+    static let maxFingerArea = 0.06, maxSkinSaturation = 0.7
+
     /// Removes fingers that reach in from the left or right edge: finger-coloured regions touching an outer band
     /// of the page are filled with the paper colour of their rows. Returns the number of pixels changed.
     @discardableResult
@@ -165,6 +170,18 @@ public enum PageProcessing {
             if fill > 0.88 { continue }
             let isCotComponent = cotPixels > pts.count / 3 && inCotBand
             if (touchesBand || isCotComponent) && pts.count > minArea {
+                // Printed artwork in warm colours is not a hand: far larger than fingertips at the page edge, or more
+                // saturated than skin (magazine, 2026-12-07: orange areas 14-16 % of the page, mean saturation
+                // 0.6-0.8, smeared across the page; fingertips 0.3 %, 0.38).
+                var sat = 0.0
+                for p in pts {
+                    let r = Int(bmp.pixels[p * 4]), g = Int(bmp.pixels[p * 4 + 1]), b = Int(bmp.pixels[p * 4 + 2])
+                    let mx = max(r, g, b)
+                    if mx > 0 { sat += Double(mx - min(r, g, b)) / Double(mx) }
+                }
+                if !isCotComponent && (Double(pts.count) > maxFingerArea * Double(w * h) || sat / Double(pts.count) > maxSkinSaturation) {
+                    continue
+                }
                 // fill the component's row and column spans: also covers the printed pattern on finger cots
                 var rowMin = [Int: Int](), rowMax = [Int: Int](), colMin = [Int: Int](), colMax = [Int: Int]()
                 for p in pts {
@@ -182,22 +199,40 @@ public enum PageProcessing {
             }
         }
         keep = Morphology.dilate(keep, w, h, radius: max(3, w / 300))
-        // paper colour per row: bright median of the row outside the mask
+        // Fill from the surroundings, per column: the colour just above and just below the finger (the bright end of
+        // 15 unmasked pixels: paper, not ink), blended across it. A colour per whole row painted white over blue
+        // margins (magazine, 2026-12-07).
         var changed = 0
-        for y in 0..<h {
-            var vals: [Int] = []
-            for x in stride(from: 0, to: w, by: 3) where keep[y * w + x] == 0 {
+        let win = 15
+        func around(_ x: Int, _ ys: StrideTo<Int>) -> (Int, Int, Int)? {
+            var px: [(Int, Int, Int)] = []
+            for y in ys where keep[y * w + x] == 0 {
                 let i = (y * w + x) * 4
-                vals.append((Int(bmp.pixels[i]) << 16) | (Int(bmp.pixels[i + 1]) << 8) | Int(bmp.pixels[i + 2]))
+                px.append((Int(bmp.pixels[i]), Int(bmp.pixels[i + 1]), Int(bmp.pixels[i + 2])))
+                if px.count == win { break }
             }
-            guard !vals.isEmpty else { continue }
-            // brightest 30 %: paper, not ink
-            let sorted = vals.sorted { ($0 >> 16) + (($0 >> 8) & 255) + ($0 & 255) < ($1 >> 16) + (($1 >> 8) & 255) + ($1 & 255) }
-            let paper = sorted[Int(Double(sorted.count) * 0.85)]
-            for x in 0..<w where keep[y * w + x] == 1 {
-                let i = (y * w + x) * 4
-                bmp.pixels[i] = UInt8(paper >> 16); bmp.pixels[i + 1] = UInt8((paper >> 8) & 255); bmp.pixels[i + 2] = UInt8(paper & 255)
-                changed += 1
+            guard !px.isEmpty else { return nil }
+            px.sort { $0.0 + $0.1 + $0.2 < $1.0 + $1.1 + $1.2 }
+            return px[Int(Double(px.count - 1) * 0.85)]
+        }
+        for x in 0..<w {
+            var y = 0
+            while y < h {
+                guard keep[y * w + x] == 1 else { y += 1; continue }
+                let y0 = y
+                while y < h && keep[y * w + x] == 1 { y += 1 }
+                let y1 = y   // run y0..<y1
+                let above = around(x, stride(from: y0 - 1, to: max(-1, y0 - 1 - 4 * win), by: -1))
+                let below = around(x, stride(from: y1, to: min(h, y1 + 4 * win), by: 1))
+                guard let a = above ?? below, let b = below ?? above else { continue }
+                for yy in y0..<y1 {
+                    let t = Double(yy - y0 + 1) / Double(y1 - y0 + 1)
+                    let i = (yy * w + x) * 4
+                    bmp.pixels[i] = UInt8(Double(a.0) * (1 - t) + Double(b.0) * t)
+                    bmp.pixels[i + 1] = UInt8(Double(a.1) * (1 - t) + Double(b.1) * t)
+                    bmp.pixels[i + 2] = UInt8(Double(a.2) * (1 - t) + Double(b.2) * t)
+                    changed += 1
+                }
             }
         }
         return changed

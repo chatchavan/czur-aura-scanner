@@ -100,9 +100,12 @@ struct MainArea: View {
     var body: some View {
         if model.selection == nil {
             if let s = model.session {
-                LivePreview(session: s.session)
+                LivePreview(session: s.session).overlay(alignment: .top) { model.czur.any ? AnyView(czurBanner) : AnyView(liveBanner) }
             } else if let still = model.liveStandIn {
                 Image(decorative: still, scale: 1).resizable().aspectRatio(contentMode: .fit)
+                    .overlay(alignment: .top) { czurBanner }
+            } else if model.czur.any {
+                czurBanner
             } else {
                 message(title: model.permissionDenied ? "Camera access is off" : model.usbConnected ? "Waiting for the scanner's camera…" : "Scanner not connected",
                         text: model.permissionDenied
@@ -125,6 +128,44 @@ struct MainArea: View {
                 .padding(16)
         } else {
             ProgressView().controlSize(.small)
+        }
+    }
+
+    /// The stream gives no picture even after restarting it.
+    @ViewBuilder private var liveBanner: some View {
+        if let p = model.liveProblem {
+            VStack(spacing: 10) {
+                Label(p == .black ? "The live picture is black" : "The scanner sends no picture", systemImage: "exclamationmark.triangle.fill")
+                    .font(.title3.weight(.semibold))
+                Text("Switch the Aura off and on again, then short-press the knob to put it in scanner mode.")
+                    .font(.callout).multilineTextAlignment(.center).frame(maxWidth: 400)
+            }
+            .foregroundStyle(.white)
+            .padding(16)
+            .background(Color.orange.opacity(0.92), in: RoundedRectangle(cornerRadius: 10))
+            .padding(16)
+        }
+    }
+
+    /// Warning while CZUR's software runs: it can hold the scanner (no picture, no pedal).
+    @ViewBuilder private var czurBanner: some View {
+        if model.czur.any {
+            VStack(spacing: 10) {
+                Label(model.czur.appRunning ? "CZUR Scanner is running" : "CZUR's device helper is running",
+                      systemImage: "exclamationmark.triangle.fill")
+                    .font(.title3.weight(.semibold))
+                Text(model.czur.appRunning
+                     ? "It can hold the scanner, so the live picture or the pedal may not work here. Quit CZUR Scanner to use Aura Scanner."
+                     : "CZUR Scanner started it, and it can hold the scanner until it stops. If the live picture does not appear, restart the Mac: the helper does not start again by itself.")
+                    .font(.callout).multilineTextAlignment(.center).frame(maxWidth: 400)
+                if model.czur.appRunning {
+                    Button("Quit CZUR Scanner") { model.quitCZUR() }
+                }
+            }
+            .foregroundStyle(.white)
+            .padding(16)
+            .background(Color.orange.opacity(0.92), in: RoundedRectangle(cornerRadius: 10))
+            .padding(16)
         }
     }
 

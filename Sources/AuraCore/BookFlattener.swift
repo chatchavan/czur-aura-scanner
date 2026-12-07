@@ -157,12 +157,22 @@ public enum BookFlattener {
                                cues: [[SIMD2<Double>]] = []) -> Result? {
         // The model assumes a vertical spine (height filled in per column, pages unrolled along rows). A book lying
         // turned (7° on 2026-12-03) made the text wobble at the laser lines: turn all pictures upright first.
-        if let scan = LaserLines.detect(laserFrame, calibrated: g.baselines(width: laserFrame.width, height: laserFrame.height)), let tilt = spineTilt(scan), abs(tilt) > 1 {
+        // Much red or orange print along the lines (magazine artwork, 2026-12-07: over 22 000; text pages up to
+        // about 500): search only the red the laser added over the laser-off frame. Not always: on plain pages it
+        // changed the turn of two earlier scans (one to -59°).
+        let base0 = g.baselines(width: laserFrame.width, height: laserFrame.height)
+        var subtract = false
+        if subtractClean, let c = cleanFrame, let raw = LaserLines.detect(laserFrame, calibrated: base0),
+           c.width == laserFrame.width, c.height == laserFrame.height {
+            subtract = LaserLines.redPrintingNearLines(clean: c, scan: raw) > redPrintForSubtraction
+        }
+        let search = subtract ? laserOnly(laserFrame, clean: cleanFrame, reference: refStill ?? still) ?? laserFrame : laserFrame
+        if let scan = LaserLines.detect(search, calibrated: g.baselines(width: laserFrame.width, height: laserFrame.height)), let tilt = spineTilt(scan), abs(tilt) > 1, abs(tilt) < maxSpineTilt {
             // rotated(counterClockwiseDegrees:) on y-down images; pick the direction that makes the spine vertical
             let fill: (UInt8, UInt8, UInt8) = (0, 0, 0)
             var best: (deg: Double, residual: Double) = (0, abs(tilt))
             for deg in [tilt, -tilt] {
-                if let s2 = LaserLines.detect(laserFrame.rotated(counterClockwiseDegrees: deg, fill: fill),
+                if let s2 = LaserLines.detect(search.rotated(counterClockwiseDegrees: deg, fill: fill),
                                               calibrated: g.baselines(width: laserFrame.width, height: laserFrame.height, rotatedBy: deg)),
                    let t2 = spineTilt(s2), abs(t2) < best.residual { best = (deg, abs(t2)) }
             }
@@ -177,13 +187,13 @@ public enum BookFlattener {
                 } }
                 guard var r = flattenUpright(still: turn(still), laserFrame: turn(laserFrame), cleanFrame: cleanFrame.map(turn),
                                              reference: refStill.map(turn), geometry: g, straightenText: straightenText,
-                                             cues: turnedCues, turned: best.deg) else { return nil }
+                                             cues: turnedCues, turned: best.deg, subtract: subtract) else { return nil }
                 r.spineDegrees = best.deg
                 return r
             }
         }
         return flattenUpright(still: still, laserFrame: laserFrame, cleanFrame: cleanFrame, reference: refStill, geometry: g,
-                              straightenText: straightenText, cues: cues)
+                              straightenText: straightenText, cues: cues, subtract: subtract)
     }
 
     /// Angle of the spine from vertical (degrees, x growing downwards is positive): a line through the gutter point
@@ -204,7 +214,7 @@ public enum BookFlattener {
 
     static func flattenUpright(still: Bitmap, laserFrame: Bitmap, cleanFrame: Bitmap?, reference refStill: Bitmap?,
                                geometry g: AuraGeometry, straightenText: Bool, cues: [[SIMD2<Double>]],
-                               turned deg: Double = 0) -> Result? {
+                               turned deg: Double = 0, subtract: Bool = false) -> Result? {
         let base = g.baselines(width: laserFrame.width, height: laserFrame.height, rotatedBy: deg)
         let map = FrameMapping(preview: (laserFrame.width, laserFrame.height), still: (still.width, still.height))
         // red printing (seen in the still, which has no laser) is left out of the line search
@@ -213,6 +223,12 @@ public enum BookFlattener {
         let plain = LaserLines.detect(laserFrame, calibrated: base)
         var scan = LaserLines.detect(laserFrame, ignore: ignore, calibrated: base)
         if (scan?.lines.count ?? 0) < (plain?.lines.count ?? 0) { scan = plain }
+        // Only the red the laser added over the laser-off frame: red and orange print can't pass for the laser.
+        if subtract, let only = laserOnly(laserFrame, clean: cleanFrame, reference: refStill ?? still),
+           let added = LaserLines.detect(only, calibrated: base),
+           added.lines.count >= (scan?.lines.count ?? 0) {
+            scan = added
+        }
         guard let scan, !scan.lines.isEmpty else { return nil }
         let mask = pageMask(cleanFrame ?? ref)
         guard var r = flatten(still: still, scan: scan, pageMask: mask, mapping: map, geometry: g,
@@ -220,6 +236,36 @@ public enum BookFlattener {
         r.gapShare = gapShare(scan: scan, pageMask: mask)
         return r
     }
+
+    /// Search the laser in the laser frame minus the laser-off frame when there is one (off for comparisons).
+    nonisolated(unsafe) public static var subtractClean = ProcessInfo.processInfo.environment["AURA_NO_SUBTRACT"] == nil
+
+    /// Spine tilts beyond this (degrees) are misreadings, not a turned book (7° the most seen; a two-shot magazine scan
+    /// with hands read 59.5°, 2026-12-07).
+    static let maxSpineTilt = 20.0
+
+    /// Red-print count along the lines (`LaserLines.redPrintingNearLines`) above which the laser-off frame is subtracted.
+    static let redPrintForSubtraction = 2000
+
+    /// The laser frame with only the red the laser added (`LaserLines.laserAdded`), and the hands greyed out: they
+    /// move between the laser-off frame and the laser frame, so subtraction keeps them (two shots, 2026-12-07). The
+    /// hands are found in the photo taken with the laser frame (`reference`), where they are in the same place.
+    static func laserOnly(_ laser: Bitmap, clean: Bitmap?, reference: Bitmap? = nil) -> Bitmap? {
+        guard let c = clean, c.width == laser.width, c.height == laser.height else { return nil }
+        var out = LaserLines.laserAdded(laser: laser, clean: c)
+        if let still = reference {
+            let map = FrameMapping(preview: (laser.width, laser.height), still: (still.width, still.height))
+            let ref = Self.reference(still: still, width: laser.width, height: laser.height, mapping: map)
+            let skin = LaserLines.skinMask(reference: ref)
+            out.pixels.withUnsafeMutableBufferPointer { p in
+                for k in skin.indices where skin[k] == 1 { p[k * 4] = 128; p[k * 4 + 1] = 128; p[k * 4 + 2] = 128 }
+            }
+        }
+        return out
+    }
+
+    /// Highest page lift accepted (mm). Recorded books reach about 50 mm (T2 and magazines, 2026-12-03/05).
+    static let maxPlausibleHeightMM = 120.0
 
     public static func flatten(still: Bitmap, scan: LaserScan, pageMask mask: [UInt8], mapping m: FrameMapping,
                                geometry g: AuraGeometry, straightenText: Bool = false,
@@ -248,6 +294,9 @@ public enum BookFlattener {
             ly.append(LaserLines.interpolateNaN(line).map { $0.isNaN ? 0 : $0 })
         }
         let maxZ = z.flatMap { $0 }.max() ?? 0
+        // A laser line that strayed onto red or orange print (2026-12-07: orange artwork, 334 px "lift") gives
+        // heights no open book has; unrolling them asked for hundreds of GB. Give up instead.
+        guard maxZ.isFinite, maxZ < maxPlausibleHeightMM, maxZ < g.cameraHeight / 2 else { return nil }
         // height field: linear in y between the lines, constant outside
         var zf = [Float](repeating: 0, count: w * h)
         let order = ly.indices.sorted { (ly[$0].reduce(0, +)) < (ly[$1].reduce(0, +)) }
@@ -266,7 +315,7 @@ public enum BookFlattener {
             V[y * w + x] = v; vMin = min(vMin, v); vMax = max(vMax, v)
         } }
         let nv = Int(vMax - vMin)
-        guard nv > 10 else { return nil }
+        guard nv > 10, nv < 3 * h else { return nil }
         // Each page is unrolled from its own crest (highest column) and rendered on its own. Unrolling from one
         // column for the whole spread put the arc over the gutter wall into every row of one page; that arc is sharp
         // at the laser lines and blunted between them, which slanted the text like italics around the lines.
@@ -302,6 +351,7 @@ public enum BookFlattener {
             for u in U { uMin = min(uMin, u); uMax = max(uMax, u) }
             let nu = Int(uMax - uMin)
             guard nu > 10 else { continue }
+            guard nu < 3 * w else { return nil }   // implausible unrolled width: bad heights
             // invert rows: x(u) per source row
             var Xs = [Float](repeating: 0, count: h * nu), Vs = [Float](repeating: 0, count: h * nu)
             for y in 0..<h {

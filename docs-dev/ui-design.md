@@ -32,5 +32,7 @@ Designed on a Claude Design canvas: "Aura Scanner layout", https://claude.ai/art
   recognition languages for PDF with OCR (English, French, German, Spanish, Thai, Italian, Japanese, Chinese
   Simplified; default English, German, Thai; at least one). Vision accepts all eight together (checked 2026-12-05).
 - Export dialogs open in the folder of the last export (Documents at first).
+- CZUR software running (CZUR Scanner.app, bundle id `com.czur.*`, or its root helper, checked by process path every
+  2 s): orange warning in the live area (over the picture if there is one) with Quit CZUR Scanner; status bar too.
 - Dropped from the old sidebar: mode hint text, camera name/format and pedal count, global Remove fingers toggle
   (new scans remove fingers; change it per scan).

@@ -7,6 +7,9 @@ Measured on the Aura with the printed test pages (`Sample/targets/`); raw data i
   otherwise. It only changed while the camera was streaming (idle polling saw nothing). The take-photo command
   (`7a 10 a9 00 a7` on 0x0a) raises the same flag for ~0.5 s. The UVC status interrupt endpoint stayed silent
   (read with `sudo aura status --capture`, which detaches UVCAssistant).
+  Pedal presence can't be read (2026-12-07, `aura watch` on 0x0a, 0x0e, 0x1b, 0x10 while streaming): unplugging and
+  replugging the pedal changed nothing; only presses show (0x10 = 01 for ~0.65 s). Plugged straight into the Mac it
+  does not enumerate at all (plain switch read by the Aura's firmware; `~/local_git/czur-foot-button`, 2026-12-07).
 - **Laser**: three horizontal red lines appear for well under a second when the pedal goes down. In the burst
   recorded right after the press, only the first preview frame (~0.3 s) showed them; then the stream paused ~0.8 s.
 - Selector 0x0e is the **serial number** query (SET `7a ff 00 10 a7` + 0x0f padding, GET returns `7a 30 00 10 a7`
@@ -160,6 +163,30 @@ After both: spacing profile 3.0 % and 4.0 %, the gutter columns -1/-2 %; text-li
 - Outlier test on the laser line against a 15-column median as well as the 61-column one: kept more of the V, but
   also kept noise of the faint laser on the outer page, which enlarged the words next to the gutter and waved the
   outer edge on the 2026-12-03 right pages.
+
+## Colored print (magazine, 2026-12-07, runs 113610Z and 114713Z)
+A spread with a large orange and blue illustration on the left page:
+- **Out of memory.** The line search took the orange print for the laser (one line 334 px off), the heights came out
+  absurd and unrolling asked for hundreds of GB (the app was force-quit). Now `flatten` gives up above 120 mm lift or
+  an unrolled size over 3x the frame: the spread is split unflattened with a warning.
+- **Laser minus laser-off frame** (`LaserLines.laserAdded`). The laser frame is shot with other camera settings than
+  the clean frame (darker, more saturated: orange 166,76,26 -> 166,36,2), so a plain difference keeps the print. The
+  expected redness is learnt per clean colour (median laser-frame redness per 16^3 colour bin); only pixels 40 above
+  it remain. Used for the line search and the spine tilt only when `redPrintingNearLines` > 2000 (magazines 22 000+,
+  text pages up to 514): always on, it changed the turn of two 12-03 scans (one to -59°). With it all three lines
+  follow the laser across the orange; the 15 earlier scans give the same results as before.
+- **Paper crop** used luma: the saturated blue page counted as mat and was cut off, and the split fell inside the
+  right page. Now the brightest channel; only the magazine pages changed.
+- **Finger removal** smeared the orange areas (14-16 % of the page, mean saturation 0.6-0.8). Components over 6 % of
+  the page or above 0.7 mean saturation are now left alone (fingertips 0.3 %, 0.38; T6 bare fingers and cots still
+  removed).
+- **Finger fill** used one paper colour per row (the bright end of the whole row): white over a blue margin. Now per
+  column, blended from the bright end of 15 unmasked pixels above and below the finger. Fingers covered in both shots
+  of a two-shot scan fall back to this fill.
+- **Hands with subtraction** (run 130244Z scan 2, two shots): the hands moved between the laser-off and the laser
+  frame, so subtraction kept them and the lines latched onto skin. Skin (below 0.6 saturation, from the photo taken
+  with the laser frame) is now greyed out of the laser-only image. The spine tilt then read 59.5°: tilts over 20° are
+  ignored. The scan flattens (19 mm), the fingers are filled; the 12-03 scans are unchanged.
 
 ## Open
 - Local scale errors near the outer edge (see step 9); refit gain/height with T2 on a second book (right page too).

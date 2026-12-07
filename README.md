@@ -38,7 +38,8 @@ make run
 Other targets: `make help`.
 
 ## First run
-1. **Quit CZUR Scanner** if it is installed: its helper can hold the scanner.
+1. **Quit CZUR Scanner** if it is installed: its helper can hold the scanner. Aura Scanner warns you in the live
+   picture while CZUR Scanner runs, with a **Quit CZUR Scanner** button.
 2. Connect the Aura by USB and switch it on, then **short-press the knob** to put it in scanner mode (a long press or
    a second press can drop the USB connection).
 3. Allow **camera access** when macOS asks. If you said no: System Settings › Privacy & Security › Camera.

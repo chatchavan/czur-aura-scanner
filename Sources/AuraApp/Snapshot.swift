@@ -12,6 +12,10 @@ enum Snapshot {
         let model = AppModel()
         model.status = "Connect the Aura by USB and switch it to scanner mode (short press on the knob)."
         render(ContentView(model: model), to: dir.appendingPathComponent("1-empty.png"))
+        model.czur = .init(appRunning: true)
+        model.status = "CZUR Scanner is running: quit it so Aura Scanner can use the scanner."
+        render(ContentView(model: model), to: dir.appendingPathComponent("2-czur.png"))
+        model.czur = .init()
 
         guard let sample else { return }
         // a run folder (captures.json): open it as File > Open Run does

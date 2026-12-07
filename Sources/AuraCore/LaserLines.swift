@@ -48,6 +48,74 @@ public enum LaserLines {
         return n
     }
 
+    /// The laser frame with only the red the laser added: pixels whose redness is not clearly above what the
+    /// laser-off frame (`clean`, same scene, taken just before) predicts become neutral grey. Red and orange print
+    /// then no longer looks like the laser (magazine artwork, 2026-12-07), and the laser stays visible where it
+    /// crosses that print. The two frames are shot with different camera settings (the laser frame is darker and
+    /// more saturated: orange 166,76,26 -> 166,36,2), so the expected redness is learnt per colour: the median
+    /// redness in the laser frame of all pixels with the same clean colour (16 levels per channel; the laser covers
+    /// too few pixels to move a median). The highest expectation within `slack` pixels allows for small movement.
+    public static func laserAdded(laser: Bitmap, clean: Bitmap, minGain: Float = 40, slack: Int = 2) -> Bitmap {
+        precondition(laser.width == clean.width && laser.height == clean.height)
+        let w = laser.width, h = laser.height, n = w * h
+        var bin = [Int32](repeating: 0, count: n)
+        var lr = [UInt8](repeating: 0, count: n)
+        var hist = [Int32](repeating: 0, count: 4096 * 64)   // per clean colour: redness of the laser frame / 4
+        clean.pixels.withUnsafeBufferPointer { c in
+            laser.pixels.withUnsafeBufferPointer { l in
+                for k in 0..<n {
+                    let b = Int32(((Int(c[k * 4]) >> 4) << 8) | ((Int(c[k * 4 + 1]) >> 4) << 4) | (Int(c[k * 4 + 2]) >> 4))
+                    let r = UInt8(redness(Int(l[k * 4]), Int(l[k * 4 + 1]), Int(l[k * 4 + 2])))
+                    bin[k] = b; lr[k] = r
+                    hist[Int(b) * 64 + (Int(r) >> 2)] += 1
+                }
+            }
+        }
+        var median = [Float](repeating: 255, count: 4096)    // unseen colours: expect anything (left out)
+        for b in 0..<4096 {
+            var total: Int32 = 0
+            for v in 0..<64 { total += hist[b * 64 + v] }
+            guard total > 0 else { continue }
+            var acc: Int32 = 0
+            for v in 0..<64 { acc += hist[b * 64 + v]; if acc * 2 >= total { median[b] = Float(v * 4 + 2); break } }
+        }
+        var exp = [Float](repeating: 0, count: n)
+        for k in 0..<n { exp[k] = median[Int(bin[k])] }
+        // max filter, separable
+        var tmp = exp
+        for y in 0..<h { for x in 0..<w {
+            var m: Float = 0
+            for xx in max(0, x - slack)...min(w - 1, x + slack) { m = max(m, exp[y * w + xx]) }
+            tmp[y * w + x] = m
+        } }
+        for y in 0..<h { for x in 0..<w {
+            var m: Float = 0
+            for yy in max(0, y - slack)...min(h - 1, y + slack) { m = max(m, tmp[yy * w + x]) }
+            exp[y * w + x] = m
+        } }
+        var out = laser
+        out.pixels.withUnsafeMutableBufferPointer { p in
+            for k in 0..<n where Float(lr[k]) - exp[k] < minGain { p[k * 4] = 128; p[k * 4 + 1] = 128; p[k * 4 + 2] = 128 }
+        }
+        return out
+    }
+
+    /// Skin in a frame of the scene (hands holding the pages), not warm print: skin colours below `maxSaturation`
+    /// (hands about 0.4, orange print 0.6-0.8, magazine 2026-12-07), grown by `grow` pixels.
+    public static func skinMask(reference ref: Bitmap, maxSaturation: Double = 0.6, grow: Int = 4) -> [UInt8] {
+        let w = ref.width, h = ref.height
+        var m = [UInt8](repeating: 0, count: w * h)
+        ref.pixels.withUnsafeBufferPointer { p in
+            for k in 0..<(w * h) {
+                let r = Int(p[k * 4]), g = Int(p[k * 4 + 1]), b = Int(p[k * 4 + 2])
+                guard PageProcessing.isSkin(r, g, b) else { continue }
+                let mx = max(r, g, b)
+                if Double(mx - min(r, g, b)) / Double(mx) < maxSaturation { m[k] = 1 }
+            }
+        }
+        return Morphology.dilate(Morphology.close(m, w, h, radius: 2), w, h, radius: grow)
+    }
+
     /// Red printing (and skin) in a frame of the scene without the laser: everything the line detector could take for
     /// the laser. Lower threshold than the detector (antialiased print edges), grown by `grow` pixels.
     public static func printMask(reference ref: Bitmap, threshold: Float = 45, grow: Int = 2) -> [UInt8] {

@@ -88,6 +88,36 @@ public final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBuffer
     private let stateLock = NSLock()
     /// Size of the last frame delivered.
     public private(set) var frameSize: (width: Int, height: Int)?
+    private var startedAt = Date()
+    private var lastFrameAt: Date?
+    private var lastLumaAt = Date.distantPast
+    private var lastMaxLuma = 255
+
+    /// Whether the stream delivers a picture: frames stopped (another app holds the camera, or the device went away
+    /// without leaving the list) or all frames black (the Aura after a USB reconnect, 2026-12-07).
+    public enum Health: Equatable { case starting, ok, noFrames, black }
+    public func health(now: Date = Date(), grace: TimeInterval = 4) -> Health {
+        stateLock.lock(); defer { stateLock.unlock() }
+        guard let last = lastFrameAt else { return now.timeIntervalSince(startedAt) > grace ? .noFrames : .starting }
+        if now.timeIntervalSince(last) > grace { return .noFrames }
+        return lastMaxLuma < Self.blackLuma ? .black : .ok
+    }
+    /// A frame whose brightest sampled pixel is below this is black (an empty mat still shows the lit mat edges).
+    static let blackLuma = 16
+
+    /// Brightest of a 16 x 16 grid of pixels (BGRA), 0-255.
+    static func maxLuma(_ pb: CVPixelBuffer) -> Int {
+        guard CVPixelBufferGetPixelFormatType(pb) == kCVPixelFormatType_32BGRA else { return 255 }
+        CVPixelBufferLockBaseAddress(pb, .readOnly); defer { CVPixelBufferUnlockBaseAddress(pb, .readOnly) }
+        guard let base = CVPixelBufferGetBaseAddress(pb)?.assumingMemoryBound(to: UInt8.self) else { return 255 }
+        let w = CVPixelBufferGetWidth(pb), h = CVPixelBufferGetHeight(pb), rb = CVPixelBufferGetBytesPerRow(pb)
+        var best = 0
+        for j in 0..<16 { for i in 0..<16 {
+            let p = base + (h * (2 * j + 1) / 32) * rb + (w * (2 * i + 1) / 32) * 4
+            best = max(best, (Int(p[0]) + 2 * Int(p[1]) + Int(p[2])) / 4)
+        } }
+        return best
+    }
 
     public init(device: AVCaptureDevice, preferred: (width: Int, height: Int)? = nil) throws {
         self.device = device
@@ -138,6 +168,7 @@ public final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBuffer
     /// Starts the session. The format is set again once running: startRunning() applies the session preset,
     /// which replaced the 4:3 preview by 1920x1080 (seen on the Aura 2026-12-03).
     public func start() {
+        stateLock.lock(); startedAt = Date(); lastFrameAt = nil; stateLock.unlock()
         queue.async {
             self.session.startRunning()
             try? self.select(preferred: self.preferred)
@@ -186,6 +217,16 @@ public final class CameraSession: NSObject, AVCaptureVideoDataOutputSampleBuffer
     public func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
         guard let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
         checkFrameSize(pb)
+        let now = Date()
+        stateLock.lock()
+        lastFrameAt = now
+        let measure = now.timeIntervalSince(lastLumaAt) > 0.5
+        if measure { lastLumaAt = now }
+        stateLock.unlock()
+        if measure {
+            let l = Self.maxLuma(pb)
+            stateLock.lock(); lastMaxLuma = l; stateLock.unlock()
+        }
         onFrame?(pb)
         lock.lock()
         let w = Array(waiters.values)

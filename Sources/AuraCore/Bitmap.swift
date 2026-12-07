@@ -79,6 +79,9 @@ public struct Bitmap: Sendable {
         (Int(pixels[i]) * 77 + Int(pixels[i + 1]) * 151 + Int(pixels[i + 2]) * 28) >> 8
     }
 
+    /// Brightest channel (HSV value).
+    public func value(at i: Int) -> Int { Int(max(pixels[i], pixels[i + 1], pixels[i + 2])) }
+
     public func cropped(to r: PixelRect) -> Bitmap {
         let rect = PixelRect(
             x: max(0, r.x), y: max(0, r.y),

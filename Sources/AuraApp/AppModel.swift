@@ -103,8 +103,10 @@ struct ScannedPage: Identifiable, Equatable {
         return f.count == 4 && f[0] == "page" ? Int(f[2]) : nil
     }
 
+    /// The thumbnail counts too (by identity): SwiftUI skips redrawing a Thumbnail whose page compares equal, so a
+    /// thumbnail that arrived later stayed blank in the strip (2026-12-07, page 2 of a new scan).
     static func == (a: ScannedPage, b: ScannedPage) -> Bool {
-        a.id == b.id && a.adjustments == b.adjustments && a.excluded == b.excluded
+        a.id == b.id && a.adjustments == b.adjustments && a.excluded == b.excluded && a.thumbnail === b.thumbnail
     }
 }
 
@@ -117,6 +119,11 @@ final class AppModel {
     var formatText = ""
     var permissionDenied = false
     var session: CameraSession?
+    /// CZUR Scanner or its helper is running and may hold the scanner.
+    var czur = CZURCheck.State()
+    /// The live stream gives no picture (no frames, or black) after restarting it: shown in the live area.
+    var liveProblem: CameraSession.Health?
+    private var liveRestarts = 0
     /// Snapshot mode only: a still shown where the live picture goes (README screenshots without a camera).
     var liveStandIn: CGImage?
     var canScan: Bool { (session != nil || liveStandIn != nil) && !busy }
@@ -206,22 +213,48 @@ final class AppModel {
     }
 
     func refreshDevice() {
+        czur = CZURCheck.current()
         usbConnected = !USBDevice.list(vendorID: AuraIDs.vendorID, productID: AuraIDs.productID).isEmpty
         let cam = Camera.find()
-        if cam == nil, session != nil {
-            session?.stop(); session = nil; cameraName = nil; formatText = ""
+        if cam == nil {
+            liveRestarts = 0; liveProblem = nil
+            if session != nil { session?.stop(); session = nil; cameraName = nil; formatText = "" }
         }
         if let cam, session == nil {
             Task { await openCamera(cam) }
         }
         if !usbConnected { pedalUnit = nil }
+        checkLiveHealth()
         if session == nil { showScannerStatus() }
+    }
+
+    /// Restarts a stream that gives no picture (it stays stuck after CZUR's helper let go of the camera, or after a
+    /// USB reconnect, 2026-12-07). After two restarts without a picture, tells the user what to do.
+    private func checkLiveHealth() {
+        guard let s = session else { return }
+        let h = s.health()
+        switch h {
+        case .starting: return
+        case .ok:
+            liveRestarts = 0; liveProblem = nil
+        case .noFrames, .black:
+            guard !busy else { return }
+            if liveRestarts < 2 {
+                liveRestarts += 1
+                ScanLog.shared.write("camera", "\(h == .black ? "black frames" : "no frames"): restarting the stream (\(liveRestarts))")
+                s.stop(); session = nil   // the next check (2 s) opens the camera again
+            } else if liveProblem != h {
+                liveProblem = h
+                ScanLog.shared.write("camera", h == .black ? "still black after restarts" : "still no frames after restarts")
+            }
+        }
     }
 
     /// What the scanner is doing, for the status bar; nil when it is ready.
     private var scannerStatus: String? {
         if session != nil { return nil }
         if permissionDenied { return "Camera access is off: System Settings › Privacy & Security › Camera." }
+        if czur.appRunning { return "CZUR Scanner is running: quit it so Aura Scanner can use the scanner." }
         return usbConnected ? "Scanner found on USB, waiting for its camera…"
             : "Connect the Aura by USB and switch it to scanner mode (short press on the knob)."
     }
@@ -642,6 +675,12 @@ final class AppModel {
     }
 
     /// Opens the folder with this run's raw captures, laser frames and processed pages.
+    func quitCZUR() {
+        CZURCheck.quitApp()
+        ScanLog.shared.write("app", "asked CZUR Scanner to quit")
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in self?.refreshDevice() }
+    }
+
     func showCaptures() {
         NSWorkspace.shared.open(FileManager.default.fileExists(atPath: workDir.path) ? workDir : Self.runsDir)
     }

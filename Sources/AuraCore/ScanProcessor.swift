@@ -104,6 +104,9 @@ public enum ScanProcessor {
                 spread = bmp
                 notes.append(!o.flatten ? "not flattened (off)"
                              : laserFrame == nil ? "no laser frame: not flattened" : "laser lines not found: not flattened")
+                if o.flatten, laserFrame != nil {
+                    warnings.append("The laser lines could not be read (red or orange print can hide them), so this spread is not flattened. Scan it again, or set Processing to Single sheet.")
+                }
             }
             if flatSheet {
                 notes.append("no book (flat, no gutter): one sheet")

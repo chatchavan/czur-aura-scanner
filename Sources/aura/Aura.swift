@@ -390,8 +390,10 @@ struct Laser: ParsableCommand {
     @Option(help: "Frame of the same scene without the laser: count red printing along the lines.") var clean: String?
     @Option(help: "The still of the same scene: leave its red printing out of the search (as the app does).") var still: String?
     @Option(help: "Write the frame with the found lines (green), segments (blue) and left-out pixels (grey).") var overlay: String?
+    @Flag(help: "Search only the red the laser added over --clean (as the app does when it has a laser-off frame).") var subtract = false
     func run() throws {
         var bmp = try Bitmap.load(URL(fileURLWithPath: frame))
+        if subtract, let c = clean { bmp = LaserLines.laserAdded(laser: bmp, clean: try Bitmap.load(URL(fileURLWithPath: c))) }
         var ignore: [UInt8]?
         if let st = still {
             let sb = try Bitmap.load(URL(fileURLWithPath: st))

@@ -217,4 +217,12 @@ struct AppModelTests {
         d.set("", forKey: key)
         #expect(AppModel.ocrLanguages == ["en-US"])            // never empty
     }
+
+    @Test func czurDetection() {
+        #expect(CZURCheck.state(bundleIDs: ["com.apple.finder", nil], processPaths: ["/sbin/launchd"]) == .init())
+        #expect(CZURCheck.state(bundleIDs: ["com.czur.scanner.arm64"], processPaths: []).appRunning)
+        let helper = CZURCheck.state(bundleIDs: [], processPaths: [CZURCheck.helperPath])
+        #expect(helper.helperRunning && !helper.appRunning && helper.any)
+        #expect(!CZURCheck.isCZURApp(bundleID: "com.czur.device.helper"))
+    }
 }
