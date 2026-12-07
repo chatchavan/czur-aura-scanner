@@ -4,6 +4,10 @@ A native macOS app for the **CZUR Aura** overhead book scanner. It replaces CZUR
 no network. Put a book under the scanner, press the foot pedal, and get flat, straight, finger-free pages as a
 searchable PDF.
 
+> **Not official CZUR software.** This app is an independent project. It is not made, endorsed or supported by
+> CZUR. "CZUR" and "Aura" are CZUR's trademarks, used here only to say which scanner the app works with. Use it at
+> your own risk; for CZUR's own software and support, see CZUR's website.
+
 ![Scanning: the live picture of an open book, the scan options and the page strip](docs/screenshots/scanning.png)
 
 ![Processing: a flattened page with crop handles and the processing options](docs/screenshots/processing.png)
@@ -109,3 +113,7 @@ The app makes no network connections. Text recognition runs on your Mac.
 Swift package: `Sources/AuraApp` (SwiftUI app), `Sources/AuraCore` (processing, export), `Sources/AuraDevice` (USB/UVC
 and the CZUR commands), `Sources/aura` (command-line tool, `make cli`). Tests: `make test`. Research, the decoded
 device protocol and design records are in `docs-dev/`; `CLAUDE.md` has the working notes.
+
+## License
+MIT, see [LICENSE](LICENSE). The app icon uses two [Lucide](https://lucide.dev) icons (ISC, see
+`scripts/icon/LUCIDE-LICENSE`).
