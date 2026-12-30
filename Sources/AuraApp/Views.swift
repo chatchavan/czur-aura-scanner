@@ -216,6 +216,8 @@ struct LiveTile: View {
 
 struct PageStrip: View {
     @Bindable var model: AppModel
+    /// Set by a click on a thumbnail; the arrow keys then belong to the strip.
+    @FocusState private var focused: Bool
 
     var body: some View {
         HStack(spacing: 12) {
@@ -226,7 +228,7 @@ struct PageStrip: View {
                             Text("Scanned pages appear here.").foregroundStyle(.secondary).padding(.leading, 4)
                         }
                         ForEach(Array(model.pages.enumerated()), id: \.element.id) { i, page in
-                            Thumbnail(model: model, page: page, number: i + 1)
+                            Thumbnail(model: model, page: page, number: i + 1) { focused = true }
                         }
                     }
                     .padding(.horizontal, 6)
@@ -237,6 +239,14 @@ struct PageStrip: View {
                 .onChange(of: model.selection) { _, id in
                     if let id { withAnimation { strip.scrollTo(id) } }
                 }
+            }
+            .focusable()
+            .focused($focused)
+            .focusEffectDisabled()   // the current page already has a frame
+            .onKeyPress(keys: [.leftArrow, .rightArrow], phases: [.down, .repeat]) { key in
+                guard key.modifiers.isDisjoint(with: [.command, .option, .control, .shift]), model.selection != nil else { return .ignored }
+                model.selectNeighbor(key.key == .leftArrow ? -1 : 1)
+                return .handled   // also at either end: no beep
             }
             VStack(spacing: 8) {
                 HStack(spacing: 6) {
@@ -258,6 +268,7 @@ struct Thumbnail: View {
     @Bindable var model: AppModel
     let page: ScannedPage
     let number: Int
+    var clicked: () -> Void = {}
 
     var body: some View {
         let selected = model.selectedIDs.contains(page.id)
@@ -284,7 +295,7 @@ struct Thumbnail: View {
             Text("\(number)").font(.caption2).foregroundStyle(.secondary)
         }
         .contentShape(Rectangle())
-        .onTapGesture { model.click(page.id, modifiers: NSEvent.modifierFlags) }
+        .onTapGesture { model.click(page.id, modifiers: NSEvent.modifierFlags); clicked() }
         .contextMenu { menu }
         .help(page.excluded ? "Page \(number) (excluded from export)" : "Page \(number)")
         .accessibilityElement(children: .ignore)

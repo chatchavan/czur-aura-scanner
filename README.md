@@ -101,6 +101,7 @@ Click a thumbnail to see the page and its options on the right:
 | Key | Action |
 | --- | --- |
 | Space | Scan |
+| ← / → | Previous / next page (after clicking a thumbnail) |
 | ⌥ (hold) | Show the original photo of the selected page |
 | ⌘⇧C / ⌘⇧V | Copy / paste adjustments |
 | ⌘D | Duplicate the selected pages |

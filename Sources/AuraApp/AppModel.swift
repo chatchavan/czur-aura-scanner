@@ -845,6 +845,14 @@ final class AppModel {
 
     func selectNone() { select(nil) }
 
+    /// ← / → in the page strip: the page before (-1) or after (1) the current one. False when there is none.
+    @discardableResult
+    func selectNeighbor(_ delta: Int) -> Bool {
+        guard let i = selectedIndex, let p = pages[safe: i + delta] else { return false }
+        select(p.id)
+        return true
+    }
+
     /// Selected pages in strip order.
     var selectedPages: [ScannedPage] { pages.filter { selectedIDs.contains($0.id) } }
 

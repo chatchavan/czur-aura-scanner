@@ -314,6 +314,15 @@ struct AppModelTests {
         #expect(view.documentVisibleRect.minX < 10)
     }
 
+    @Test func neighborSelection() throws {
+        let m = try RunFixture.make().model
+        #expect(m.selection == m.pages[0].id && !m.selectNeighbor(-1))
+        #expect(m.selectNeighbor(1) && m.selectNeighbor(1) && m.selection == m.pages[2].id)
+        #expect(m.selectedIDs == [m.pages[2].id] && !m.selectNeighbor(1))
+        m.select(nil)
+        #expect(!m.selectNeighbor(1) && m.selection == nil)   // live picture
+    }
+
     @Test func foldEditing() throws {
         let f = try RunFixture.make()
         let m = f.model

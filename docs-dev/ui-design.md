@@ -48,6 +48,8 @@ Designed on a Claude Design canvas: "Aura Scanner layout", https://claude.ai/art
 - The page strip scrolls to the current page whenever that changes (2026-12-30), only as far as needed. A new scan selects
   its last page, so its thumbnails come into view and you can go on scanning with the pedal alone. One rule for scans,
   duplicates, removals and reopened runs, rather than a special case for scanning from the last page.
+- ← / → select the previous / next page while the page strip has the keyboard focus (a click on a thumbnail gives it;
+  2026-12-30). Not window-wide shortcuts: sliders and text fields use the arrows too.
 - Space scans from anywhere in the window and switches to the live picture.
 - Settings (Aura Scanner › Settings…): move runs older than N days to the Trash at launch (off by default); text
   recognition languages for PDF with OCR (English, French, German, Spanish, Thai, Italian, Japanese, Chinese
