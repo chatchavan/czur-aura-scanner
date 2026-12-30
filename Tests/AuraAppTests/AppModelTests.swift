@@ -145,6 +145,83 @@ struct AppModelTests {
         #expect(m.selection == m.pages.last?.id)
     }
 
+    @Test func duplicatingOnePageOfASpread() throws {
+        let f = try RunFixture.make()
+        let m = f.model
+        let c1 = m.captures[0]
+        m.select(m.pages[1].id)
+        m.updateAdjustments { $0.brightness = 0.2 }
+        m.setExcluded([m.pages[1].id], true)
+        m.duplicatePages([m.pages[1].id])
+        #expect(m.pages.map(\.rawURL.lastPathComponent)
+                == ["page-001-1-v1.png", "page-001-2-v1.png", "page-003-2-v1.png", "page-002-1-v1.png"])
+        let copy = try #require(m.captures.last)
+        #expect(copy.title == "Scan 1 copy" && copy.removedParts == [1] && copy.still.lastPathComponent == "capture-003.png")
+        #expect(m.selection == m.pages[2].id && m.selectedIDs == [m.pages[2].id])
+        #expect(m.pages[2].adjustments.brightness == 0.2 && !m.pages[2].excluded)
+        // independent of the original
+        m.updateAdjustments { $0.brightness = -0.1 }
+        m.updateCaptureOptions { $0.mode = .flat }
+        #expect(m.pages[1].adjustments.brightness == 0.2)
+        #expect(m.captures.first { $0.id == c1.id }?.options.mode == .book)
+        // a copy of the copy; duplicates don't count as scans
+        m.duplicatePages([m.pages[2].id])
+        #expect(m.captures.last?.title == "Scan 1 copy 2")
+        #expect(AppModel.scanCount(m.captures) == 2)
+        // removing the original trashes only its own files
+        m.removePages(m.pages.filter { $0.captureID == c1.id }.map(\.id))
+        #expect(Set(f.trashed.names) == ["page-001-1-v1.png", "page-001-2-v1.png", "capture-001.png"])
+        let saved = try #require(AppModel.readManifest(f.dir))
+        #expect(saved.captures.map(\.title) == ["Scan 2", "Scan 1 copy", "Scan 1 copy 2"])
+        #expect(saved.captures[1].still.deletingLastPathComponent().lastPathComponent == f.dir.lastPathComponent)
+    }
+
+    @Test func duplicatingSeveralPages() throws {
+        let f = try RunFixture.make()
+        let m = f.model
+        // left over from a failed scan: its number is not used again
+        try PageEditor.write(RunFixture.image(), to: f.dir.appendingPathComponent("capture-003.png"))
+        m.selectAll()
+        m.duplicatePages(m.selectedPages.map(\.id))
+        #expect(m.pages.map(\.rawURL.lastPathComponent) == ["page-001-1-v1.png", "page-001-2-v1.png", "page-004-1-v1.png",
+                                                            "page-004-2-v1.png", "page-002-1-v1.png", "page-005-1-v1.png"])
+        #expect(m.selectedPages.map(\.id) == [m.pages[2].id, m.pages[3].id, m.pages[5].id])
+        #expect(m.captures[2].removedParts == nil)
+        #expect(m.captures[3].options.cues.count == 1)   // same photo: the marked line comes along
+    }
+
+    @Test func failedDuplicateLeavesNothingBehind() throws {
+        let f = try RunFixture.make()
+        let m = f.model
+        try FileManager.default.removeItem(at: m.pages[2].rawURL)
+        let before = Set(try FileManager.default.contentsOfDirectory(atPath: f.dir.path))
+        m.duplicatePages([m.pages[2].id])
+        #expect(m.captures.count == 2 && m.pages.count == 3 && m.status.hasPrefix("Duplicating failed"))
+        #expect(Set(try FileManager.default.contentsOfDirectory(atPath: f.dir.path)) == before)
+    }
+
+    /// The right page of a spread set to Original shows the whole photo (it vanished before 2026-12-30: the photo is
+    /// part 1, like the removed left page); split again, only the right page comes back.
+    @Test func removedPartsApplyOnlyToASplitSpread() async throws {
+        let f = try RunFixture.make()
+        let m = f.model
+        // wide enough to be split
+        let ctx = try #require(CGContext(data: nil, width: 1200, height: 800, bitsPerComponent: 8, bytesPerRow: 0,
+                                         space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        ctx.setFillColor(CGColor(gray: 0.95, alpha: 1)); ctx.fill(CGRect(x: 0, y: 0, width: 1200, height: 800))
+        try PageEditor.write(try #require(ctx.makeImage()), to: f.dir.appendingPathComponent("capture-001.png"))
+        m.duplicatePages([m.pages[1].id])
+        let id = try #require(m.captures.last?.id)
+        let mine = { m.pages.filter { $0.captureID == id } }
+        m.updateCaptureOptions { $0.mode = .raw }
+        await m.process(id)
+        #expect(mine().map(\.part) == [1], "\(m.status)")
+        #expect(m.selection == mine().first?.id)
+        m.updateCaptureOptions { $0.mode = .book }
+        await m.process(id)
+        #expect(mine().map(\.part) == [2], "\(m.status)")
+    }
+
     @Test func pasteCopiesAdjustmentsAndOptionsButNotMarkedLines() throws {
         let m = try RunFixture.make().model
         let (p1, p3) = (m.pages[0].id, m.pages[2].id)

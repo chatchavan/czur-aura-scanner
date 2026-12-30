@@ -293,6 +293,8 @@ struct Thumbnail: View {
             .disabled(page.captureID == nil && page.adjustments.isIdentity)
         Button("Paste Adjustments to \(pagesText)") { model.pasteAdjustments(to: ids) }
             .disabled(model.copied == nil)
+        Button("Duplicate \(pagesText)") { model.duplicatePages(ids) }
+            .disabled(!model.canDuplicate(ids))
         Divider()
         Button("Move Left") { model.move(page.id, by: -1) }.disabled(number == 1)
         Button("Move Right") { model.move(page.id, by: 1) }.disabled(number == model.pages.count)
@@ -453,7 +455,7 @@ struct PageInspector: View {
     @ViewBuilder private func scanSection(_ c: Capture) -> some View {
         let book = c.options.mode == .book, raw = c.options.mode == .raw
         VStack(alignment: .leading, spacing: 8) {
-            header("Scan \(c.number)", busy: model.processing.contains(c.id))
+            header(c.title, busy: model.processing.contains(c.id))
             Picker("Process as", selection: Binding(get: { c.options.mode },
                                                     set: { m in model.updateCaptureOptions { $0.mode = m } })) {
                 Text("Book").tag(ScanProcessor.Mode.book)

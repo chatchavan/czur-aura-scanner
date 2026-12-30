@@ -34,7 +34,7 @@ hands, finger fill) are checked on the recorded runs only (`docs-dev/flattening.
   Open Run reopens a run. `--snapshot <dir> --sample <run folder>` renders a reopened run.
 - `Sources/aura`: CLI.
 - `Tests/AuraAppTests`: `AppModel` page logic on a temporary run (selection, exclude, remove, paste, old manifests,
-  cue and crop editing). Test seams in `AppModel`: `trash` (replaces moving files to the Trash) and `autoProcess = false`
+  cue and crop editing, duplicates). Test seams in `AppModel`: `trash` (replaces moving files to the Trash) and `autoProcess = false`
   (option changes don't reprocess). `Tests/AuraDeviceTests/Fixtures/aura-configuration.bin`: the Aura's real descriptor.
 
 ## Commands

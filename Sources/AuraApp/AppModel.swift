@@ -45,8 +45,9 @@ extension CaptureOptions {
 /// One capture: the raw photos on disk (never changed) and the options that make its pages.
 struct Capture: Identifiable, Codable {
     var id = UUID()
+    /// Unique in the run: names the files (capture-NNN.png, page-NNN-k-vV.png).
     let number: Int
-    let still: URL
+    var still: URL
     var second: URL?
     var laser: URL?
     var clean: URL?
@@ -55,8 +56,17 @@ struct Capture: Identifiable, Codable {
     var warnings: [String] = []
     /// Bumped on every processing request; only the latest result is used.
     var version = 0
-    /// Pages of this capture (1-based part numbers) the user removed: processing again leaves them out.
+    /// Pages of a split spread (1-based part numbers) the user removed or did not duplicate: splitting again leaves
+    /// them out. They don't apply when processing gives a single page (it has part number 1 too).
     var removedParts: [Int]?
+    /// A duplicate: the number of the scan it was made from, and which copy of it this is (1, 2, …).
+    var copyOf: Int?
+    var copyIndex: Int?
+
+    var title: String {
+        guard let copyOf else { return "Scan \(number)" }
+        return (copyIndex ?? 1) > 1 ? "Scan \(copyOf) copy \(copyIndex!)" : "Scan \(copyOf) copy"
+    }
 }
 
 /// captures.json in a run folder: the captures (raw files + options) and the page list (order, edits).
@@ -389,7 +399,7 @@ final class AppModel {
         guard let f = firstShot else { return }
         for u in [f.still, f.laser, f.clean].compactMap({ $0 }) { _ = trash(u) }
         firstShot = nil
-        captureCount -= 1
+        if captureCount == f.n { captureCount -= 1 }   // a duplicate made since then has the next number
         status = "Shot 1 discarded. Ready. Press the foot pedal or Space to scan."
     }
 
@@ -421,7 +431,7 @@ final class AppModel {
         let cap = captures[ci], version = cap.version
         processing.insert(id)
         defer { if captures.first(where: { $0.id == id })?.version == version { processing.remove(id) } }
-        status = "Processing scan \(cap.number)…"
+        status = "Processing \(cap.title)…"
         await acquireJob()
         defer { releaseJob() }
         // a newer request for this scan came in while waiting: only that one runs
@@ -442,7 +452,7 @@ final class AppModel {
             }.value
             guard let ci2 = captures.firstIndex(where: { $0.id == id }), captures[ci2].version == version else { return }
             let old = pages.filter { $0.captureID == id }
-            let removed = Set(cap.removedParts ?? [])
+            let removed = out.pages.count > 1 ? Set(captures[ci2].removedParts ?? []) : []
             var fresh: [ScannedPage] = []
             for (k, bmp) in out.pages.enumerated() where !removed.contains(k + 1) {
                 guard let img = bmp.cgImage() else { continue }
@@ -451,7 +461,7 @@ final class AppModel {
                 var page = ScannedPage(rawURL: pu, dpi: dpi)
                 page.captureID = id
                 // edits and export choice carry over to the same part (e.g. the right page of a spread)
-                if let o = Self.carriedOver(from: old, part: k + 1, index: fresh.count, newCount: out.pages.count - removed.count) {
+                if let o = Self.carriedOver(from: old, part: k + 1, index: fresh.count, newCount: out.pages.indices.filter { !removed.contains($0 + 1) }.count) {
                     page.adjustments = o.adjustments
                     page.excluded = o.excluded
                 }
@@ -481,9 +491,9 @@ final class AppModel {
                     selection = nil
                 }
             }
-            status = "Scan \(cap.number): \(out.notes.joined(separator: ", "))."
+            status = "\(cap.title): \(out.notes.joined(separator: ", "))."
             if isNew && !out.warnings.isEmpty {
-                warning = "Scan \(cap.number): " + out.warnings.joined(separator: " ")
+                warning = "\(cap.title): " + out.warnings.joined(separator: " ")
                 NSSound(named: "Funk")?.play()
                 ScanLog.shared.write("process", "scan \(cap.number) warning: \(out.warnings.joined(separator: " "))")
             }
@@ -579,9 +589,12 @@ final class AppModel {
         recentRuns = dirs.compactMap { d -> RunInfo? in
             guard d.standardizedFileURL != workDir.standardizedFileURL,
                   let m = Self.readManifest(d), !m.captures.isEmpty else { return nil }
-            return RunInfo(url: d, date: Self.creationDate(d), scans: m.captures.count)
+            return RunInfo(url: d, date: Self.creationDate(d), scans: Self.scanCount(m.captures))
         }.sorted { $0.date > $1.date }
     }
+
+    /// Scans in a run; duplicates don't count.
+    static func scanCount(_ captures: [Capture]) -> Int { Set(captures.map { $0.copyOf ?? $0.number }).count }
 
     /// The manifest of a run folder, with file URLs pointing into that folder (the folder may have moved).
     static func readManifest(_ dir: URL) -> RunManifest? {
@@ -593,11 +606,10 @@ final class AppModel {
         else { return nil }
         let here = { (u: URL) in dir.appendingPathComponent(u.lastPathComponent) }
         for i in m.captures.indices {
-            var c = m.captures[i]
-            c = Capture(id: c.id, number: c.number, still: here(c.still), second: c.second.map(here), laser: c.laser.map(here),
-                        clean: c.clean.map(here), options: c.options, notes: c.notes, warnings: c.warnings, version: c.version,
-                        removedParts: c.removedParts)
-            m.captures[i] = c
+            m.captures[i].still = here(m.captures[i].still)
+            m.captures[i].second = m.captures[i].second.map(here)
+            m.captures[i].laser = m.captures[i].laser.map(here)
+            m.captures[i].clean = m.captures[i].clean.map(here)
         }
         return m
     }
@@ -646,7 +658,7 @@ final class AppModel {
             missing = m.captures.map(\.id).filter { listed.contains($0) && !found.contains($0) }
         }
         pages = list
-        status = "Opened the run of \(RunInfo(url: dir, date: Self.creationDate(dir), scans: captures.count).title)."
+        status = "Opened the run of \(RunInfo(url: dir, date: Self.creationDate(dir), scans: Self.scanCount(captures)).title)."
         refreshRecentRuns()
         loadThumbnails()
         if let first = pages.first { select(first.id) }
@@ -789,6 +801,93 @@ final class AppModel {
     func setExcluded(_ ids: [ScannedPage.ID], _ excluded: Bool) {
         for i in pages.indices where ids.contains(pages[i].id) { pages[i].excluded = excluded }
         saveManifestSoon()
+    }
+
+    func canDuplicate(_ ids: [ScannedPage.ID]) -> Bool { pages.contains { ids.contains($0.id) && $0.captureID != nil } }
+
+    /// Duplicate: the pages of each scan get a scan of their own with its own copy of the photos, edits, options and
+    /// marked lines, so either can be changed or removed without the other. The copies are included in exports.
+    func duplicatePages(_ ids: [ScannedPage.ID]) {
+        let chosen = pages.filter { ids.contains($0.id) }
+        var order: [Capture.ID] = []
+        for p in chosen { if let c = p.captureID, !order.contains(c) { order.append(c) } }
+        var made: [ScannedPage] = []
+        var again: [Capture.ID] = []
+        do {
+            for cid in order {
+                guard let src = captures.first(where: { $0.id == cid }) else { continue }
+                let mine = chosen.filter { $0.captureID == cid }
+                let (copy, copies) = try duplicate(src, pages: mine)
+                captures.append(copy)
+                let after = pages.lastIndex { $0.id == mine.last?.id } ?? pages.count - 1
+                pages.insert(contentsOf: copies, at: after + 1)
+                made += copies
+                // the page images are about to be replaced: make the copy's with the same (new) options
+                if processing.contains(cid) { again.append(copy.id) }
+            }
+        } catch {
+            status = "Duplicating failed: \(error.localizedDescription)"
+            ScanLog.shared.write("pages", "duplicating failed: \(error)")
+        }
+        guard let first = made.first else { return }
+        saveManifest()
+        select(first.id)
+        if made.count > 1 {
+            selectedIDs = Set(made.map(\.id))
+            selectionChanged()
+        }
+        if again.isEmpty || !autoProcess {
+            if made.count == chosen.count { status = "Duplicated \(made.count) page\(made.count == 1 ? "" : "s")." }
+        }
+        ScanLog.shared.write("pages", "duplicated \(made.count): \(made.map(\.rawURL.lastPathComponent).joined(separator: ", "))")
+        if autoProcess { for id in again { Task { await process(id) } } }
+    }
+
+    /// Copies the files of `src` and of `list` (some of its pages) under a new number. Nothing is left behind on failure.
+    private func duplicate(_ src: Capture, pages list: [ScannedPage]) throws -> (Capture, [ScannedPage]) {
+        let fm = FileManager.default
+        // files of a failed scan can have a number that no capture has
+        let used = Set(((try? fm.contentsOfDirectory(atPath: workDir.path)) ?? []).compactMap { f -> Int? in
+            let parts = f.split(whereSeparator: { "-.".contains($0) })
+            return parts.count > 1 && ["capture", "laser", "clean", "page"].contains(parts[0]) ? Int(parts[1]) : nil
+        })
+        var n = captureCount + 1
+        while used.contains(n) { n += 1 }
+        var written: [URL] = []
+        // copyItem clones on APFS: the copies take almost no space
+        func copy(_ from: URL, _ name: String) throws -> URL {
+            let to = workDir.appendingPathComponent(String(format: name, n))
+            try fm.copyItem(at: from, to: to)
+            written.append(to)
+            return to
+        }
+        do {
+            let root = src.copyOf ?? src.number
+            var c = Capture(number: n, still: try copy(src.still, "capture-%03d.\(src.still.pathExtension)"), options: src.options)
+            c.second = try src.second.map { try copy($0, "capture-%03d-b.\($0.pathExtension)") }
+            c.laser = try src.laser.map { try copy($0, "laser-%03d.\($0.pathExtension)") }
+            c.clean = try src.clean.map { try copy($0, "clean-%03d.\($0.pathExtension)") }
+            c.notes = src.notes; c.warnings = src.warnings; c.version = src.version
+            c.copyOf = root
+            c.copyIndex = (captures.filter { $0.copyOf == root }.compactMap(\.copyIndex).max() ?? 0) + 1
+            let chosen = Set(list.map(\.id))
+            let left = pages.filter { $0.captureID == src.id && !chosen.contains($0.id) }.compactMap(\.part)
+            let removed = Set(src.removedParts ?? []).union(left)
+            c.removedParts = removed.isEmpty ? nil : removed.sorted()
+            let copies = try list.enumerated().map { k, p in
+                let u = try copy(p.rawURL, "page-%03d-\(p.part ?? k + 1)-v\(src.version).\(p.rawURL.pathExtension)")
+                var page = ScannedPage(rawURL: u, dpi: p.dpi)
+                page.captureID = c.id
+                page.adjustments = p.adjustments
+                page.thumbnail = p.thumbnail
+                return page
+            }
+            captureCount = n
+            return (c, copies)
+        } catch {
+            for u in written { try? fm.removeItem(at: u) }   // only the copies made just now
+            throw error
+        }
     }
 
     /// Removes pages for good: their images go to the Trash, and so do a capture's photos once none of its pages

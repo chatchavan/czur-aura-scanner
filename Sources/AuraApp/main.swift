@@ -28,6 +28,11 @@ struct AuraScannerApp: App {
                 Button("Paste Adjustments") { model.pasteAdjustments(to: model.selectedPages.map(\.id)) }
                     .keyboardShortcut("v", modifiers: [.command, .shift])
                     .disabled(!model.canPaste)
+                Button(model.selectedIDs.count > 1 ? "Duplicate \(model.selectedIDs.count) Pages" : "Duplicate Page") {
+                    model.duplicatePages(model.selectedPages.map(\.id))
+                }
+                .keyboardShortcut("d")
+                .disabled(!model.canDuplicate(model.selectedPages.map(\.id)))
             }
         }
         Settings {

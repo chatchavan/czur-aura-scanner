@@ -71,6 +71,10 @@ Click a thumbnail to see the page and its options on the right:
 - **Copy Adjustments** (⌘⇧C), select other thumbnails, then **Paste Adjustments** (⌘⇧V or right-click): copies the
   page edits and the processing options.
 
+- **Duplicate** (⌘D or right-click a thumbnail): a second version of the page from the same photo, with its own page
+  edits and processing options. For example, keep one version of a spread as *Book* and one as *Original*. Only scans
+  made in Book mode have the laser lines needed to flatten curved pages; this is the same for their duplicates.
+
 ## Selecting and exporting
 - Click a thumbnail to select it, **Shift-click** for a range, **⌘-click** to add or remove one; **All** / **None**.
 - Right-click thumbnails to **move** them, **Exclude from Export** (an X; reversible) or **Remove** them (their images
@@ -92,6 +96,7 @@ Click a thumbnail to see the page and its options on the right:
 | Space | Scan |
 | ⌥ (hold) | Show the original photo of the selected page |
 | ⌘⇧C / ⌘⇧V | Copy / paste adjustments |
+| ⌘D | Duplicate the selected pages |
 | Delete | Remove the selected marked line (while marking) |
 | Esc | Stop marking lines |
 | ⌘N / ⌘O | New run / open an earlier run |
