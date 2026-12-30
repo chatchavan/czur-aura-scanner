@@ -11,7 +11,7 @@ struct Aura: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "aura",
         abstract: "Probe and drive a CZUR Aura book scanner (USB 04fc:1101).",
-        subcommands: [Devices.self, Descriptors.self, Formats.self, Probe.self, Get.self, Command.self, Watch.self, Status.self, Release.self, Grab.self, Process.self, Laser.self])
+        subcommands: [Devices.self, Descriptors.self, Formats.self, Probe.self, Get.self, Command.self, Watch.self, Status.self, Release.self, Grab.self, Process.self, FoldCommand.self, Laser.self])
 }
 
 func printErr(_ s: String) { FileHandle.standardError.write(Data((s + "\n").utf8)) }
@@ -332,7 +332,9 @@ struct Process: ParsableCommand {
     @Option(help: "Laser gain (height = displacement / gain), default from AuraGeometry.") var laserGain: Double?
     @Option(help: "Camera height above the mat in mm, default from AuraGeometry.") var cameraHeight: Double?
     @Flag(help: "Also write the flattened spread before splitting.") var spread = false
-    @Flag(help: "Book mode: do not flatten with the laser lines.") var noFlatten = false
+    @Option(help: "Book mode: automatic, flat (square up the paper only) or curved (always flatten with the laser lines).")
+    var shape = "automatic"
+    @Option(help: "Book mode: the fold, as still pixels \"x,y x,y\" (default: found in the photo).") var fold: String?
     @Flag(help: "Book mode: do not split the spread.") var noSplit = false
     @Flag(help: "Do not straighten the page.") var noDeskew = false
     @Flag(help: "Book mode: do not straighten along the text lines.") var noTextLines = false
@@ -346,15 +348,24 @@ struct Process: ParsableCommand {
         o.removeFingers = !keepFingers
         o.cues = []
         let stillImage = try load(still)
-        for c in cue {
-            let pts = c.split(separator: " ").compactMap { pair -> SIMD2<Double>? in
+        let points = { (c: String) in
+            c.split(separator: " ").compactMap { pair -> SIMD2<Double>? in
                 let v = pair.split(separator: ",").compactMap { Double($0) }
                 return v.count == 2 ? SIMD2(v[0] / Double(stillImage.width), v[1] / Double(stillImage.height)) : nil
             }
+        }
+        if let f = fold {
+            let p = points(f)
+            guard p.count == 2 else { throw ValidationError("--fold needs two x,y points") }
+            o.fold = Fold(top: p[0], bottom: p[1])
+        }
+        for c in cue {
+            let pts = points(c)
             guard pts.count >= 2 else { throw ValidationError("--cue needs at least two x,y points") }
             o.cues.append(pts)
         }
-        o.flatten = !noFlatten; o.split = !noSplit; o.deskew = !noDeskew; o.straightenText = !noTextLines
+        guard let sh = ScanProcessor.PageShape(rawValue: shape) else { throw ValidationError("--shape automatic, flat or curved") }
+        o.shape = sh; o.split = !noSplit; o.deskew = !noDeskew; o.straightenText = !noTextLines
         if let v = laserGain { o.geometry.laserGain = v }
         if let v = cameraHeight { o.geometry.cameraHeight = v }
         let t0 = Date()
@@ -380,7 +391,23 @@ struct Process: ParsableCommand {
             }
         }
         print(r.notes.joined(separator: "; "), String(format: "(%.1f s)", Date().timeIntervalSince(t0)))
+        if let f = r.fold {
+            print(String(format: "fold %.0f,%.0f %.0f,%.0f", f.top.x * Double(stillImage.width), f.top.y * Double(stillImage.height),
+                         f.bottom.x * Double(stillImage.width), f.bottom.y * Double(stillImage.height)))
+        }
         for w in r.warnings { print("WARNING: \(w)") }
+    }
+}
+
+struct FoldCommand: ParsableCommand {
+    static let configuration = CommandConfiguration(commandName: "fold", abstract: "Find the fold of a spread in stills and print it with its score.")
+    @Argument(help: "Stills.") var stills: [String]
+    func run() throws {
+        for s in stills {
+            let r = FoldFinder.measure(try Bitmap(cgImage: try PageEditor.loadImage(URL(fileURLWithPath: s))))
+            let f = r.fold.map { String(format: "%.0f,%.0f %.0f,%.0f", $0.top.x, $0.top.y, $0.bottom.x, $0.bottom.y) } ?? "none"
+            print(String(format: "%.2f", r.score), f, s)
+        }
     }
 }
 

@@ -14,8 +14,11 @@ enum ScanMode: String, CaseIterable, Identifiable {
 /// How one capture is turned into pages; can be changed after the scan (the raw photos are kept).
 struct CaptureOptions: Equatable, Codable {
     var mode: ScanProcessor.Mode
-    var flatten = true
+    /// Book mode: flatten with the laser, only square up the paper, or decide per scan.
+    var shape = ScanProcessor.PageShape.automatic
     var split = true
+    /// Where the user placed the fold on the original photo (two points, fractions 0-1); nil: found automatically.
+    var fold: [CGPoint]?
     var straightenText = true
     /// Lines the user marked as straight on the original photo (book mode), points as fractions of the photo 0-1.
     var cues: [[CGPoint]] = []
@@ -27,11 +30,17 @@ struct CaptureOptions: Equatable, Codable {
 }
 
 extension CaptureOptions {
+    private enum OldKeys: String, CodingKey { case flatten }
+
     /// Older runs lack keys added later (straightenText, cues): missing keys take the defaults.
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         mode = try c.decode(ScanProcessor.Mode.self, forKey: .mode)
-        flatten = try c.decodeIfPresent(Bool.self, forKey: .flatten) ?? true
+        // until 2026-12-30 a checkbox "Flatten curved pages"
+        let old = try decoder.container(keyedBy: OldKeys.self)
+        let flatten = try old.decodeIfPresent(Bool.self, forKey: .flatten) ?? true
+        shape = try c.decodeIfPresent(ScanProcessor.PageShape.self, forKey: .shape) ?? (flatten ? .automatic : .flat)
+        fold = try c.decodeIfPresent([CGPoint].self, forKey: .fold)
         split = try c.decodeIfPresent(Bool.self, forKey: .split) ?? true
         straightenText = try c.decodeIfPresent(Bool.self, forKey: .straightenText) ?? true
         cues = try c.decodeIfPresent([[CGPoint]].self, forKey: .cues) ?? []
@@ -54,6 +63,10 @@ struct Capture: Identifiable, Codable {
     var options: CaptureOptions
     var notes: [String] = []
     var warnings: [String] = []
+    /// Book mode: how the current pages were made (flat or curved) and why. Nil in runs from before 2026-12-30.
+    var shape: ScanProcessor.ShapeResult?
+    /// The fold found in the photo (two points, fractions 0-1), kept when the user places another one.
+    var foundFold: [CGPoint]?
     /// Bumped on every processing request; only the latest result is used.
     var version = 0
     /// Pages of a split spread (1-based part numbers) the user removed or did not duplicate: splitting again leaves
@@ -156,11 +169,13 @@ final class AppModel {
     var processing: Set<UUID> = []
     /// ⌥ held down: briefly show the selected page's original photo.
     var optionHeld = false { didSet { if optionHeld != oldValue, selection != nil { refreshSelectedPreview() } } }
-    private var showOriginal: Bool { markingCues || optionHeld }
+    private var showOriginal: Bool { markingCues || adjustingFold || optionHeld }
     /// The big preview currently shows the original photo.
     private(set) var previewIsOriginal = false
     /// Marking straight lines on the selected capture's original photo.
     private(set) var markingCues = false
+    /// Placing the fold on the selected capture's original photo.
+    private(set) var adjustingFold = false
     /// The marked line selected for deleting (index into the capture's cues).
     var selectedCue: Int?
     private var markingCapture: Capture.ID?
@@ -338,7 +353,7 @@ final class AppModel {
         guard let s = session, !busy else { return }
         busy = true
         defer { busy = false }
-        if markingCues { stopMarking() }
+        stopMarking(); stopAdjustingFold()
         select(nil)   // show the live picture while capturing
         let second = twoShots ? firstShot : nil
         if second == nil { captureCount += 1 }
@@ -443,8 +458,11 @@ final class AppModel {
                 let second = o.useSecondShot ? try cap.second.map(PageEditor.loadImage) : nil
                 var opts = ScanProcessor.Options()
                 opts.removeFingers = o.removeFingers; opts.deskew = o.straighten
-                opts.flatten = o.flatten; opts.split = o.split; opts.straightenText = o.straightenText
+                opts.shape = o.shape; opts.split = o.split; opts.straightenText = o.straightenText
                 opts.cues = o.useCues ? o.cues.map { $0.map { SIMD2(Double($0.x), Double($0.y)) } } : []
+                if let f = o.fold, f.count == 2 {
+                    opts.fold = Fold(top: SIMD2(Double(f[0].x), Double(f[0].y)), bottom: SIMD2(Double(f[1].x), Double(f[1].y)))
+                }
                 opts.dpi = AuraModel.dpi(forImageWidth: still.width)
                 let r = try ScanProcessor.process(still: still, secondStill: second, laserFrame: try cap.laser.map(PageEditor.loadImage),
                                                   cleanFrame: try cap.clean.map(PageEditor.loadImage), mode: o.mode, options: opts)
@@ -477,6 +495,8 @@ final class AppModel {
             for p in old where p.rawURL.lastPathComponent.hasPrefix("page-") { try? FileManager.default.removeItem(at: p.rawURL) }
             captures[ci2].notes = out.notes
             captures[ci2].warnings = out.warnings
+            captures[ci2].shape = out.shape
+            if o.mode == .book, o.fold == nil { captures[ci2].foundFold = out.fold.map(Self.points) }
             saveManifest()
             if isNew, let last = fresh.last { select(last.id) }
             else if !wasSelected.isEmpty || selectedK != nil {
@@ -526,10 +546,58 @@ final class AppModel {
         if autoProcess { Task { await process(id) } }
     }
 
+    // MARK: Fold
+
+    static func points(_ f: Fold) -> [CGPoint] { [CGPoint(x: f.top.x, y: f.top.y), CGPoint(x: f.bottom.x, y: f.bottom.y)] }
+
+    /// The line Adjust Fold shows: the placed fold, else the found one, else the middle of the photo.
+    var shownFold: [CGPoint] {
+        guard let c = selectedCapture else { return [] }
+        return c.options.fold ?? c.foundFold ?? [CGPoint(x: 0.5, y: 0.1), CGPoint(x: 0.5, y: 0.9)]
+    }
+
+    /// Shows the original photo with the fold as a line whose ends can be dragged.
+    func startAdjustingFold() {
+        guard let c = selectedCapture else { return }
+        stopMarking()
+        markingCapture = c.id
+        adjustingFold = true
+        refreshSelectedPreview()
+        status = "Drag the ends of the line onto the fold."
+        findFoldIfNeeded(c)
+    }
+
+    func stopAdjustingFold() {
+        guard adjustingFold else { return }
+        adjustingFold = false
+        markingCapture = nil
+        refreshSelectedPreview()
+    }
+
+    /// Places the fold of the selected capture (nil: find it automatically again) and processes it again.
+    func setFold(_ fold: [CGPoint]?) {
+        updateCaptureOptions { $0.fold = fold?.map { CGPoint(x: min(1, max(0, $0.x)), y: min(1, max(0, $0.y))) } }
+    }
+
+    /// Scans processed before 2026-12-30 have no found fold yet.
+    private func findFoldIfNeeded(_ c: Capture) {
+        guard autoProcess, c.foundFold == nil else { return }
+        Task {
+            let found = await Task.detached { () -> Fold? in
+                guard let bmp = try? Bitmap(cgImage: PageEditor.loadImage(c.still)), let f = FoldFinder.find(bmp) else { return nil }
+                let size = SIMD2(Double(bmp.width), Double(bmp.height))
+                return Fold(top: f.top / size, bottom: f.bottom / size)
+            }.value
+            guard let i = captures.firstIndex(where: { $0.id == c.id }), captures[i].foundFold == nil else { return }
+            captures[i].foundFold = found.map(Self.points)
+        }
+    }
+
     // MARK: Straight-line cues
 
     func startMarking() {
         guard let c = selectedCapture else { return }
+        stopAdjustingFold()
         markingCapture = c.id
         selectedCue = nil
         markingCues = true
@@ -687,7 +755,7 @@ final class AppModel {
     }
 
     private func resetRun(to dir: URL) {
-        if markingCues { stopMarking() }
+        stopMarking(); stopAdjustingFold()
         saveTask?.cancel()
         pages = []; captures = []; selection = nil; selectedIDs = []; anchor = nil; processing = []
         firstShot = nil; warning = nil; captureCount = 0; selectedPreview = nil
@@ -781,7 +849,7 @@ final class AppModel {
     var selectedPages: [ScannedPage] { pages.filter { selectedIDs.contains($0.id) } }
 
     private func selectionChanged() {
-        if markingCues && selectedCapture?.id != markingCapture { stopMarking() }
+        if selectedCapture?.id != markingCapture { stopMarking(); stopAdjustingFold() }
         refreshSelectedPreview()
         if let i = selectedIndex {
             status = selectedIDs.count > 1 ? "\(selectedIDs.count) pages selected" : "Page \(i + 1) selected"
@@ -878,7 +946,7 @@ final class AppModel {
             c.second = try src.second.map { try copy($0, "capture-%03d-b.\($0.pathExtension)") }
             c.laser = try src.laser.map { try copy($0, "laser-%03d.\($0.pathExtension)") }
             c.clean = try src.clean.map { try copy($0, "clean-%03d.\($0.pathExtension)") }
-            c.notes = src.notes; c.warnings = src.warnings; c.version = src.version
+            c.notes = src.notes; c.warnings = src.warnings; c.shape = src.shape; c.foundFold = src.foundFold; c.version = src.version
             c.copyOf = root
             c.copyIndex = (captures.filter { $0.copyOf == root }.compactMap(\.copyIndex).max() ?? 0) + 1
             let chosen = Set(list.map(\.id))
@@ -907,7 +975,7 @@ final class AppModel {
         let gone = pages.filter { ids.contains($0.id) }
         guard !gone.isEmpty else { return }
         let firstIndex = pages.firstIndex { ids.contains($0.id) } ?? 0
-        if markingCues { stopMarking() }
+        stopMarking(); stopAdjustingFold()
         pages.removeAll { ids.contains($0.id) }
         let inRun = { (u: URL) in u.deletingLastPathComponent().standardizedFileURL == self.workDir.standardizedFileURL }
         for p in gone where inRun(p.rawURL) { _ = trash(p.rawURL) }
@@ -935,7 +1003,7 @@ final class AppModel {
     }
 
     /// Paste Adjustments: the copied edits on each page, and the copied processing options on their scans
-    /// (marked lines stay with their own photo); changed scans are processed again.
+    /// (marked lines and the placed fold stay with their own photo); changed scans are processed again.
     func pasteAdjustments(to ids: [ScannedPage.ID]) {
         guard let copied else { return }
         for i in pages.indices where ids.contains(pages[i].id) {
@@ -947,9 +1015,9 @@ final class AppModel {
         if let o = copied.options {
             for cid in Set(pages.filter { ids.contains($0.id) }.compactMap(\.captureID)) {
                 updateOptions(of: cid) { cur in
-                    let cues = cur.cues
+                    let (cues, fold) = (cur.cues, cur.fold)
                     cur = o
-                    cur.cues = cues
+                    cur.cues = cues; cur.fold = fold
                 }
             }
         }

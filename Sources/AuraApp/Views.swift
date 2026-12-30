@@ -120,6 +120,8 @@ struct MainArea: View {
                     if model.previewIsOriginal {
                         if model.markingCues, let c = model.selectedCapture {
                             CueEditor(model: model, cues: c.options.cues)
+                        } else if model.adjustingFold {
+                            FoldEditor(model: model, fold: model.shownFold)
                         }
                     } else {
                         CropEditor(model: model)
@@ -467,10 +469,43 @@ struct PageInspector: View {
             .horizontalRadioGroupLayout()
             .labelsHidden()
             .help("Original: the photo as taken. Hold ⌥ to briefly show the original.")
-            optionToggle("Flatten curved pages", \.flatten, help: "Use the laser lines to unroll the curved pages")
-                .disabled(!book || c.laser == nil)
-            optionToggle("Split into two pages", \.split, help: "Cut the spread at the gutter")
-                .disabled(!book)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Page shape")
+                Picker("Page shape", selection: Binding(get: { c.options.shape },
+                                                        set: { s in model.updateCaptureOptions { $0.shape = s } })) {
+                    Text("Automatic").tag(ScanProcessor.PageShape.automatic)
+                    Text("Flat").tag(ScanProcessor.PageShape.flat)
+                    Text("Curved").tag(ScanProcessor.PageShape.curved)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .help("Automatic: Curved for clearly curved books, else Flat. Flat: square up the paper corners (booklets). Curved: flatten with the laser lines (needs a laser frame).")
+                if let s = shapeCaption(c) { caption(s) }
+            }
+            .disabled(!book || c.laser == nil)
+            HStack {
+                optionToggle("Split into two pages", \.split, help: "Find the fold and cut the spread there")
+                    .disabled(!book)
+                Spacer()
+                Button(model.adjustingFold ? "Done" : "Adjust Fold…") {
+                    model.adjustingFold ? model.stopAdjustingFold() : model.startAdjustingFold()
+                }
+                .keyboardShortcut(model.adjustingFold ? .cancelAction : nil)
+                .help("Move the cut on the original photo")
+                .disabled(!book || !c.options.split)
+            }
+            if model.adjustingFold {
+                caption(c.options.fold == nil && c.foundFold == nil && !model.processing.contains(c.id)
+                        ? "No clear fold found. Drag the line, or its ends, onto the fold."
+                        : "Drag the ends of the line onto the fold, or drag the whole line.")
+                    .padding(.leading, 20)
+            }
+            if c.options.fold != nil {
+                Button("Reset Fold to Automatic") { model.setFold(nil) }
+                    .help("Forget the fold you placed and find it in the photo")
+                    .disabled(!book || !c.options.split)
+                    .padding(.leading, 20)
+            }
             optionToggle("Remove fingers", \.removeFingers, help: "Paint over fingers at the page edges")
                 .disabled(raw)
             Toggle("Use the 2nd shot to remove finger",
@@ -481,9 +516,6 @@ struct PageInspector: View {
             if c.second == nil {
                 caption("No second shot for this scan.")
             }
-            if book && c.laser == nil {
-                caption("No laser frame for this scan: pages are not flattened.")
-            }
             ForEach(c.warnings, id: \.self) { w in
                 Label(w, systemImage: "exclamationmark.triangle.fill").font(.caption).foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
@@ -491,14 +523,28 @@ struct PageInspector: View {
         }
     }
 
+    /// What Automatic did with this scan, or why Curved is not possible.
+    private func shapeCaption(_ c: Capture) -> String? {
+        guard c.options.mode == .book else { return nil }
+        if c.laser == nil { return "No laser frame for this scan: Flat is used." }
+        guard let s = c.shape, !model.processing.contains(c.id) else { return nil }
+        switch c.options.shape {
+        case .automatic: return "Used \(s.curved ? "Curved" : "Flat") (\(s.reason))"
+        case .curved where !s.curved: return "Used Flat (\(s.reason))"
+        default: return nil
+        }
+    }
+
     @ViewBuilder private func straightenSection(_ c: Capture) -> some View {
-        let flattened = c.options.mode == .book && c.options.flatten && c.laser != nil
+        // text and marked lines correct what the laser flattening leaves; flat pages don't use them
+        let curved = c.options.shape == .curved || (c.options.shape == .automatic && c.shape?.curved != false)
+        let flattened = c.options.mode == .book && curved && c.laser != nil
         VStack(alignment: .leading, spacing: 8) {
             header("Straighten")
             optionToggle("Straighten text lines", \.straightenText,
-                         help: "After flattening, make the printed text lines straight and level, and the left margin vertical")
+                         help: "Curved pages only: after flattening, make the printed text lines straight and level, and the left margin vertical")
                 .disabled(!flattened)
-            optionToggle("Use marked lines", \.useCues, help: "Straighten along the lines you marked on the photo")
+            optionToggle("Use marked lines", \.useCues, help: "Curved pages only: straighten along the lines you marked on the photo")
                 .disabled(!flattened)
             HStack {
                 Button(model.markingCues ? "Done Marking" : "Mark Straight Lines…") {
@@ -875,6 +921,66 @@ struct CueEditor: View {
 
 extension CGPoint {
     func distance(to p: CGPoint) -> CGFloat { hypot(x - p.x, y - p.y) }
+}
+
+// MARK: - Fold on the original photo
+
+/// The fold as a line: drag an end, or the line itself to move both. The pages are cut again on mouse up.
+struct FoldEditor: View {
+    @Bindable var model: AppModel
+    let fold: [CGPoint]
+    /// The fold while it is dragged.
+    @State private var edited: [CGPoint]?
+    /// What is dragged: an end (0, 1) or the whole line (2).
+    @State private var grabbed: Int?
+
+    var body: some View {
+        GeometryReader { g in
+            let sz = g.size
+            let line = (edited ?? fold).map { CGPoint(x: $0.x * sz.width, y: $0.y * sz.height) }
+            ZStack {
+                if line.count == 2 {
+                    Path { p in p.addLines(line) }.stroke(Color.accentColor, lineWidth: 2)
+                    ForEach(0..<2, id: \.self) { k in
+                        Circle().fill(Color.white).overlay(Circle().stroke(Color.accentColor, lineWidth: 2))
+                            .frame(width: 12, height: 12).position(line[k])
+                            .accessibilityLabel(k == 0 ? "Top of the fold" : "Bottom of the fold")
+                    }
+                }
+            }
+            .frame(width: sz.width, height: sz.height)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 1)
+                .onChanged { v in
+                    if grabbed == nil { grabbed = Self.grab(fold.map { CGPoint(x: $0.x * sz.width, y: $0.y * sz.height) }, at: v.startLocation) }
+                    if let k = grabbed {
+                        edited = Self.moved(fold, k, by: CGSize(width: v.translation.width / max(1, sz.width),
+                                                                height: v.translation.height / max(1, sz.height)))
+                    }
+                }
+                .onEnded { _ in
+                    if let e = edited { model.setFold(e) }
+                    edited = nil; grabbed = nil
+                })
+        }
+    }
+
+    /// The part of the line (view points) under the pointer: an end within 14 pt, else the line within 8 pt.
+    static func grab(_ line: [CGPoint], at p: CGPoint) -> Int? {
+        guard line.count == 2 else { return nil }
+        let k = line[0].distance(to: p) <= line[1].distance(to: p) ? 0 : 1
+        if line[k].distance(to: p) <= 14 { return k }
+        return (CueEditor.nearestSegment(line, to: p)?.distance ?? .infinity) <= 8 ? 2 : nil
+    }
+
+    /// The fold (fractions) with one end or the whole line moved, inside the photo.
+    static func moved(_ f: [CGPoint], _ part: Int, by d: CGSize) -> [CGPoint] {
+        guard f.count == 2 else { return f }
+        return f.indices.map { k in
+            guard part == 2 || part == k else { return f[k] }
+            return CGPoint(x: min(1, max(0, f[k].x + d.width)), y: min(1, max(0, f[k].y + d.height)))
+        }
+    }
 }
 
 // MARK: - Settings window (Aura Scanner › Settings…)

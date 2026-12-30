@@ -189,7 +189,36 @@ A spread with a large orange and blue illustration on the left page:
   with the laser frame) is now greyed out of the laser-only image. The spine tilt then read 59.5°: tilts over 20° are
   ignored. The scan flattens (19 mm), the fingers are filled; the 12-03 scans are unchanged.
 
+## Flat booklets (2026-12-30, run 134319Z, stapled A5 booklet, 10-12 mm high)
+Book mode was usable on 3 of 8 spreads; Single sheet plus a hand crop was fine on all. Causes:
+- Gutter: the left page lay as a ramp up to the fold, a step and not a valley, so the fallback (darkest column) cut
+  through a blue flowchart (scan 15); the dip between a finger and the page passed for the gutter (scan 20).
+- Heights: a finger counted as page (25 mm); skin tones and red in artwork passed for the laser (22-25 mm on one line).
+  The red print count was about 1200, below the 2000 for subtraction. Lowering the limit to 300 fixed scan 23 but turned
+  scan 25 by a false 7.8°: rejected.
+- `paperBounds` cut a page off above a wide dark photo. Now everything between the first and last bright pixel of a
+  column counts as paper.
+What changed:
+- **Automatic** (`ScanProcessor.PageShape`): the height is the median of the three lines' maxima, so one stray line does
+  not count. Under 15 mm (`curvedMM`): flat. Measured: booklet 9-13 mm, books and magazines 19-50 mm. Lines that disagree
+  by more than max(6 mm, 40 %) on a high book: flat, with a warning.
+- **Flat**: each page is squared up on its own from two paper corners and the two ends of the fold
+  (`PageProcessing.splitAtFold`), sized by its mean edge lengths (CoreImage's own guess was up to 5 % too tall).
+- **Fold in the photo** (`FoldFinder`): the line within 8 % of the paper width from the middle that shows a crease (thin
+  dark line or brightness step) in the most rows; each row counts at most once, so text and pictures don't win. Score:
+  flat spreads 0.86-1.00, single sheets and covers 0.34-0.66, limit 0.78. Without a fold the scan stays one page. On
+  curved books the raised pages can move the fold out of the window: there the laser valley decides, and the photo's
+  fold only steps in without a valley or when the two are over 10 % of the paper width apart.
+- Hands (skin colour) are left out of the page area for the heights.
+Checked on 41 captures: 19 flat spreads cut at the fold (by eye), single sheets stay one page, the 11 curved scans come out
+identical or within 2 px.
+`aura fold <stills>` prints the fold and score; `aura process --shape automatic|flat|curved --fold "x,y x,y"`.
+
 ## Open
+- Run 124249Z scan 3: the laser turned the book 1.9° one way while the fold in the photo leans 1.8° the other way
+  (seen 2026-12-30, unchanged since before). The photo's fold may be the better source for the turn.
+- Paper corners (`PaperOutline`) use luma: a dark or saturated page (magazine 114713Z scan 2) gets wrong corners in Flat and
+  Single sheet.
 - Local scale errors near the outer edge (see step 9); refit gain/height with T2 on a second book (right page too).
 - Verify the 4:3 preview mapping and the laser frame pick in the app (first scan with the new build).
 - The CZUR still protocol (0x17 still size, 0x0b/0x0d) is still unused: stills come from the largest AVFoundation format.

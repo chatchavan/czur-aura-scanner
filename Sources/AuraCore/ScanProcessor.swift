@@ -8,11 +8,24 @@ public enum ScanProcessor {
     /// raw: the photo as taken (no processing at all).
     public enum Mode: String, Sendable, CaseIterable, Codable { case book, flat, raw }
 
+    /// Book mode. automatic: curved when the laser shows a clearly curved book, else flat; flat: square up the paper
+    /// corners of each page (booklets); curved: always flatten with the laser lines.
+    public enum PageShape: String, Sendable, CaseIterable, Codable { case automatic, flat, curved }
+
+    /// Which way a book scan was processed, and why.
+    public struct ShapeResult: Sendable, Equatable, Codable {
+        public var curved: Bool
+        public var reason: String
+        public init(curved: Bool, reason: String) { self.curved = curved; self.reason = reason }
+    }
+
     public struct Options: Sendable {
         public var removeFingers = true
         public var deskew = true
-        /// Book mode: flatten the curved pages with the laser lines (off: crop to the paper only).
-        public var flatten = true
+        /// Book mode: flatten with the laser lines, or only square up the paper.
+        public var shape = PageShape.automatic
+        /// Book mode: the fold the user placed (fractions 0-1 of the first shot); nil finds it.
+        public var fold: Fold?
         /// Book mode: split the spread at the gutter into two pages.
         public var split = true
         /// Book mode: straighten the flattened pages along their printed text lines.
@@ -30,7 +43,15 @@ public enum ScanProcessor {
         public var notes: [String]
         /// Problems the user should act on (shown prominently; the pages are still produced).
         public var warnings: [String] = []
+        /// Book mode only.
+        public var shape: ShapeResult?
+        /// The fold found or placed (fractions 0-1 of the first shot).
+        public var fold: Fold?
     }
+
+    /// Book height (mm, `BookFlattener.Reading.height`) from which automatic flattens. Booklet 2026-12-30: 10-12 mm,
+    /// fine without; books and magazines 19-50 mm.
+    public static let curvedMM = 15.0
 
     /// Share of a laser line (on the page) that was not seen and had to be interpolated, from which a scan gets a
     /// warning: long interpolated stretches miss the page's real shape.
@@ -65,6 +86,7 @@ public enum ScanProcessor {
             }
         }
         var pages: [Bitmap]
+        var shape: ShapeResult?, foldUsed: Fold?
         func sheet() throws -> [Bitmap] {
             if let c = PageProcessing.sheetCorners(bmp), let img = PageProcessing.straightenSheet(still, corners: c) {
                 notes.append("sheet found")
@@ -75,16 +97,31 @@ public enum ScanProcessor {
         }
         switch mode {
         case .book:
-            var spread: Bitmap
-            var gutter: Int?
-            var flatSheet = false
-            if o.flatten, let lf = laserFrame, let flat = BookFlattener.flatten(
-                still: bmp, laserFrame: try Bitmap(cgImage: lf), cleanFrame: try cleanFrame.map(Bitmap.init(cgImage:)),
-                reference: secondStill == nil ? nil : firstShot, geometry: o.geometry, straightenText: o.straightenText,
-                cues: o.cues.map { $0.map { SIMD2($0.x * Double(bmp.width), $0.y * Double(bmp.height)) } }) {
-                spread = flat.image; gutter = flat.gutterX
-                // a single sheet lying flat (T1 in book mode, 2026-12-03: 3 mm, no gutter) is not split
-                flatSheet = flat.gutterX == nil && flat.maxHeightMM < flatSheetMM
+            // the fold: placed by the user, or the crease seen in the photo
+            let size = SIMD2(Double(bmp.width), Double(bmp.height))
+            let userFold = o.fold.map { Fold(top: $0.top * size, bottom: $0.bottom * size) }
+            let fold = userFold ?? FoldFinder.find(bmp)
+            foldUsed = fold.map { Fold(top: $0.top / size, bottom: $0.bottom / size) }
+
+            var flat: BookFlattener.Result?
+            var reading: BookFlattener.Reading?
+            if o.shape != .flat, let lf = laserFrame {
+                flat = BookFlattener.flatten(
+                    still: bmp, laserFrame: try Bitmap(cgImage: lf), cleanFrame: try cleanFrame.map(Bitmap.init(cgImage:)),
+                    reference: secondStill == nil ? nil : firstShot, geometry: o.geometry, straightenText: o.straightenText,
+                    cues: o.cues.map { $0.map { $0 * size } }, fold: fold, trustFold: userFold != nil,
+                    accept: { r in
+                        reading = r
+                        // marked lines only work on flattened pages, so marking some asks for them
+                        return o.shape == .curved || (r.consistent && (r.height >= curvedMM || !o.cues.isEmpty))
+                    })
+            }
+            // a single sheet lying flat (T1 in book mode, 2026-12-03: 3 mm, no gutter) is not split
+            if let f = flat, f.gutterX == nil, f.maxHeightMM < flatSheetMM { flat = nil }
+
+            if let flat {
+                if userFold == nil { foldUsed = flat.fold.map { Fold(top: $0.top / size, bottom: $0.bottom / size) } }
+                shape = ShapeResult(curved: true, reason: String(format: "pages %.0f mm high", reading?.height ?? flat.maxHeightMM))
                 notes.append(String(format: "flattened (page up to %.0f mm high)", flat.maxHeightMM))
                 if flat.textLines > 0 || flat.cues > 0 {
                     let what = [flat.textLines > 0 ? "\(flat.textLines) text line\(flat.textLines == 1 ? "" : "s")" : nil,
@@ -101,26 +138,35 @@ public enum ScanProcessor {
                 if flat.scan.lines.count < 3 {
                     warnings.append("Only \(flat.scan.lines.count) of the 3 laser lines were found. Move the book a little and scan again.")
                 }
-            } else {
-                spread = bmp
-                notes.append(!o.flatten ? "not flattened (off)"
-                             : laserFrame == nil ? "no laser frame: not flattened" : "laser lines not found: not flattened")
-                if o.flatten, laserFrame != nil {
-                    warnings.append("The laser lines could not be read (red or orange print can hide them), so this spread is not flattened. Scan it again, or set Processing to Single sheet.")
-                }
-            }
-            if flatSheet {
-                notes.append("no book (flat, no gutter): one sheet")
-                warnings.removeAll()   // the laser result is not used for a flat sheet
-                pages = try sheet()
-            } else {
+                var spread = flat.image
+                var gutter = flat.gutterX
                 if let b = PageProcessing.paperBounds(spread) {
                     if let g = gutter { gutter = g - b.x }
                     spread = spread.cropped(to: b)
                 }
                 pages = o.split ? PageProcessing.splitSpread(spread, gutterX: gutter) : [spread]
-                notes.append("\(pages.count) page\(pages.count == 1 ? "" : "s")")
+            } else {
+                // Flat: square up the paper corners. For booklets, and when the laser can't be used.
+                let height = reading.map { String(format: "pages %.0f mm high", $0.height) }
+                let reason: String
+                if o.shape == .flat { reason = "chosen" }
+                else if laserFrame == nil { reason = "no laser frame for this scan" }
+                else if let r = reading, let height, r.height < curvedMM { reason = height }
+                else {
+                    reason = "laser reading unreliable"
+                    warnings.append("The laser lines could not be read (hands on the page, or red or orange print can hide them), so this curved spread is not flattened. Move the book a little and scan again.")
+                }
+                shape = ShapeResult(curved: false, reason: reason)
+                notes.append("not flattened (\(reason))")
+                if o.split, let fold, let halves = PageProcessing.splitAtFold(bmp, still, fold: fold) {
+                    pages = try halves.map { try Bitmap(cgImage: $0) }
+                    notes.append(userFold == nil ? "cut at the fold" : "cut at the fold you placed")
+                } else {
+                    pages = try sheet()
+                    if o.split { notes.append(fold == nil ? "no fold found: one page" : "the fold is not on the paper: one page") }
+                }
             }
+            notes.append("\(pages.count) page\(pages.count == 1 ? "" : "s")")
         case .flat:
             pages = try sheet()
         case .raw:
@@ -139,6 +185,6 @@ public enum ScanProcessor {
                 }
             }
         }
-        return Output(pages: pages, notes: notes, warnings: warnings)
+        return Output(pages: pages, notes: notes, warnings: warnings, shape: shape, fold: foldUsed)
     }
 }

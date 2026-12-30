@@ -59,6 +59,8 @@ public enum BookFlattener {
         public var image: Bitmap
         /// Gutter column in `image` (nil when not found).
         public var gutterX: Int?
+        /// The gutter in the photo (still pixels).
+        public var fold: Fold?
         /// Highest point of the page above the mat (mm).
         public var maxHeightMM: Double
         /// The laser lines the height came from (laser frame coordinates).
@@ -72,6 +74,22 @@ public enum BookFlattener {
         public var textShift = 0.0
         /// User cues (lines that should be straight) used.
         public var cues = 0
+    }
+
+    /// What the laser lines say about the page, before anything is unrolled.
+    public struct Reading: Sendable {
+        /// Highest point of the page along each laser line (mm).
+        public var lineHeights: [Double]
+        /// Longest interpolated stretch of a laser line, as a share of its length on the page, 0-1.
+        public var gapShare: Double
+        /// Height of the book: the median of the lines, so one line that strayed onto a finger or red print (booklet
+        /// 2026-12-30: 12/10/22 mm) does not count.
+        public var height: Double {
+            let s = lineHeights.sorted()
+            return s.isEmpty ? 0 : s[(s.count - 1) / 2]
+        }
+        /// The lines disagree more than the shape of a book explains.
+        public var consistent: Bool { (lineHeights.max() ?? 0) - height <= max(6, 0.4 * height) }
     }
 
     /// The still resampled to the laser frame's pixel grid (box average): the scene without the laser.
@@ -154,7 +172,8 @@ public enum BookFlattener {
     /// replaces the hands, but the laser frame still shows them, so they must still be left out of the line search).
     public static func flatten(still: Bitmap, laserFrame: Bitmap, cleanFrame: Bitmap? = nil, reference refStill: Bitmap? = nil,
                                geometry g: AuraGeometry = AuraGeometry(), straightenText: Bool = true,
-                               cues: [[SIMD2<Double>]] = []) -> Result? {
+                               cues: [[SIMD2<Double>]] = [], fold: Fold? = nil, trustFold: Bool = false,
+                               accept: (Reading) -> Bool = { _ in true }) -> Result? {
         // The model assumes a vertical spine (height filled in per column, pages unrolled along rows). A book lying
         // turned (7° on 2026-12-03) made the text wobble at the laser lines: turn all pictures upright first.
         // Much red or orange print along the lines (magazine artwork, 2026-12-07: over 22 000; text pages up to
@@ -167,33 +186,48 @@ public enum BookFlattener {
             subtract = LaserLines.redPrintingNearLines(clean: c, scan: raw) > redPrintForSubtraction
         }
         let search = subtract ? laserOnly(laserFrame, clean: cleanFrame, reference: refStill ?? still) ?? laserFrame : laserFrame
-        if let scan = LaserLines.detect(search, calibrated: g.baselines(width: laserFrame.width, height: laserFrame.height)), let tilt = spineTilt(scan), abs(tilt) > 1, abs(tilt) < maxSpineTilt {
+        let fill: (UInt8, UInt8, UInt8) = (0, 0, 0)
+        func upright(_ deg: Double) -> Result? {
+            let turn = { (b: Bitmap) in b.rotated(counterClockwiseDegrees: deg, fill: fill) }
+            // the cue points and the fold turn with the still (inverse of the sampling in `rotated`)
+            let t = deg * .pi / 180, c = cos(t), sn = sin(t)
+            let cx = Double(still.width) / 2, cy = Double(still.height) / 2
+            let turned = { (p: SIMD2<Double>) -> SIMD2<Double> in
+                let sx = p.x + 0.5 - cx, sy = p.y + 0.5 - cy
+                return SIMD2(sx * c + sy * sn + cx - 0.5, -sx * sn + sy * c + cy - 0.5)
+            }
+            guard var r = flattenUpright(still: turn(still), laserFrame: turn(laserFrame), cleanFrame: cleanFrame.map(turn),
+                                         reference: refStill.map(turn), geometry: g, straightenText: straightenText,
+                                         cues: cues.map { $0.map(turned) },
+                                         fold: fold.map { Fold(top: turned($0.top), bottom: turned($0.bottom)) }, trustFold: trustFold,
+                                         accept: accept, turned: deg, subtract: subtract) else { return nil }
+            r.spineDegrees = deg
+            r.fold = r.fold.map { f in   // back into the photo as taken
+                let back = { (p: SIMD2<Double>) -> SIMD2<Double> in
+                    let x = p.x - cx, y = p.y - cy
+                    return SIMD2(x * c - y * sn + cx, x * sn + y * c + cy)
+                }
+                return Fold(top: back(f.top), bottom: back(f.bottom))
+            }
+            return r
+        }
+        if trustFold, let f = fold {
+            // the user placed the fold: turn the pictures so that it is vertical, whatever the laser says
+            let deg = -atan2(f.bottom.x - f.top.x, max(1, f.bottom.y - f.top.y)) * 180 / .pi
+            if abs(deg) > 0.3, abs(deg) < maxSpineTilt { return upright(deg) }
+        } else if let scan = LaserLines.detect(search, calibrated: g.baselines(width: laserFrame.width, height: laserFrame.height)), let tilt = spineTilt(scan), abs(tilt) > 1, abs(tilt) < maxSpineTilt {
             // rotated(counterClockwiseDegrees:) on y-down images; pick the direction that makes the spine vertical
-            let fill: (UInt8, UInt8, UInt8) = (0, 0, 0)
             var best: (deg: Double, residual: Double) = (0, abs(tilt))
             for deg in [tilt, -tilt] {
                 if let s2 = LaserLines.detect(search.rotated(counterClockwiseDegrees: deg, fill: fill),
                                               calibrated: g.baselines(width: laserFrame.width, height: laserFrame.height, rotatedBy: deg)),
                    let t2 = spineTilt(s2), abs(t2) < best.residual { best = (deg, abs(t2)) }
             }
-            if best.deg != 0 {
-                let turn = { (b: Bitmap) in b.rotated(counterClockwiseDegrees: best.deg, fill: fill) }
-                // the cue points turn with the still (inverse of the sampling in `rotated`)
-                let t = best.deg * .pi / 180, c = cos(t), sn = sin(t)
-                let cx = Double(still.width) / 2, cy = Double(still.height) / 2
-                let turnedCues = cues.map { $0.map { p -> SIMD2<Double> in
-                    let sx = p.x + 0.5 - cx, sy = p.y + 0.5 - cy
-                    return SIMD2(sx * c + sy * sn + cx - 0.5, -sx * sn + sy * c + cy - 0.5)
-                } }
-                guard var r = flattenUpright(still: turn(still), laserFrame: turn(laserFrame), cleanFrame: cleanFrame.map(turn),
-                                             reference: refStill.map(turn), geometry: g, straightenText: straightenText,
-                                             cues: turnedCues, turned: best.deg, subtract: subtract) else { return nil }
-                r.spineDegrees = best.deg
-                return r
-            }
+            if best.deg != 0 { return upright(best.deg) }
         }
         return flattenUpright(still: still, laserFrame: laserFrame, cleanFrame: cleanFrame, reference: refStill, geometry: g,
-                              straightenText: straightenText, cues: cues, subtract: subtract)
+                              straightenText: straightenText, cues: cues, fold: fold, trustFold: trustFold, accept: accept,
+                              subtract: subtract)
     }
 
     /// Angle of the spine from vertical (degrees, x growing downwards is positive): a line through the gutter point
@@ -214,6 +248,7 @@ public enum BookFlattener {
 
     static func flattenUpright(still: Bitmap, laserFrame: Bitmap, cleanFrame: Bitmap?, reference refStill: Bitmap?,
                                geometry g: AuraGeometry, straightenText: Bool, cues: [[SIMD2<Double>]],
+                               fold: Fold? = nil, trustFold: Bool = false, accept: (Reading) -> Bool = { _ in true },
                                turned deg: Double = 0, subtract: Bool = false) -> Result? {
         let base = g.baselines(width: laserFrame.width, height: laserFrame.height, rotatedBy: deg)
         let map = FrameMapping(preview: (laserFrame.width, laserFrame.height), still: (still.width, still.height))
@@ -230,10 +265,17 @@ public enum BookFlattener {
             scan = added
         }
         guard let scan, !scan.lines.isEmpty else { return nil }
-        let mask = pageMask(cleanFrame ?? ref)
+        // Hands holding the book are not page: a finger's height counted as the page's (25 mm on a 12 mm booklet,
+        // 2026-12-30).
+        var paper = cleanFrame ?? ref
+        let hands = LaserLines.skinMask(reference: paper, grow: 0)
+        for k in hands.indices where hands[k] == 1 { paper.pixels[k * 4] = 0; paper.pixels[k * 4 + 1] = 0; paper.pixels[k * 4 + 2] = 0 }
+        let mask = pageMask(paper)
+        let gap = gapShare(scan: scan, pageMask: mask)
         guard var r = flatten(still: still, scan: scan, pageMask: mask, mapping: map, geometry: g,
-                              straightenText: straightenText, cues: cues) else { return nil }
-        r.gapShare = gapShare(scan: scan, pageMask: mask)
+                              straightenText: straightenText, cues: cues, fold: fold, trustFold: trustFold,
+                              accept: { accept(Reading(lineHeights: $0, gapShare: gap)) }) else { return nil }
+        r.gapShare = gap
         return r
     }
 
@@ -269,7 +311,8 @@ public enum BookFlattener {
 
     public static func flatten(still: Bitmap, scan: LaserScan, pageMask mask: [UInt8], mapping m: FrameMapping,
                                geometry g: AuraGeometry, straightenText: Bool = false,
-                               cues: [[SIMD2<Double>]] = []) -> Result? {
+                               cues: [[SIMD2<Double>]] = [], fold: Fold? = nil, trustFold: Bool = false,
+                               accept: ([Double]) -> Bool = { _ in true }) -> Result? {
         let w = scan.width
         // cues in preview pixels: only the clicked points. The straight segment between two clicks in the photo is
         // not the feature (a rule or edge on a curved page curves away from it); making it straight sheared the
@@ -293,6 +336,7 @@ public enum BookFlattener {
             z.append(smoothOnPage(zi, onPage: onPageCols, radius: 20))
             ly.append(LaserLines.interpolateNaN(line).map { $0.isNaN ? 0 : $0 })
         }
+        guard accept(z.map { $0.max() ?? 0 }) else { return nil }
         let maxZ = z.flatMap { $0 }.max() ?? 0
         // A laser line that strayed onto red or orange print (2026-12-07: orange artwork, 334 px "lift") gives
         // heights no open book has; unrolling them asked for hundreds of GB. Give up instead.
@@ -320,7 +364,8 @@ public enum BookFlattener {
         // column for the whole spread put the arc over the gutter wall into every row of one page; that arc is sharp
         // at the laser lines and blunted between them, which slanted the text like italics around the lines.
         let prof = (0..<w).map { x in z.map { $0[x] }.reduce(0, +) / Double(z.count) }
-        let gx = valley(prof)
+        let gx = gutter(prof, mask: mask, width: w, height: h, trust: trustFold,
+                        fold: fold.map { (($0.top.x + $0.bottom.x) / 2 - m.dx) / m.scale })
         func crest(_ r: Range<Int>) -> Int { r.max { prof[$0] < prof[$1] } ?? r.lowerBound }
         let parts: [(Range<Int>, Int)]
         if let gx, gx > 10, gx < w - 10 {
@@ -462,8 +507,13 @@ public enum BookFlattener {
             xo += im.w
         }
         let gutter: Int? = images.count == 2 ? images[0].w : nil
-        return Result(image: Bitmap(width: total, height: oh, pixels: spread), gutterX: gutter, maxHeightMM: maxZ, scan: scan,
-                      textLines: textLines, textShift: textShift, cues: cueCount)
+        var r = Result(image: Bitmap(width: total, height: oh, pixels: spread), gutterX: gutter, maxHeightMM: maxZ, scan: scan,
+                       textLines: textLines, textShift: textShift, cues: cueCount)
+        if gutter != nil, let gx, let y0 = (0..<h).first(where: { mask[$0 * w + gx] == 1 }), let y1 = (0..<h).last(where: { mask[$0 * w + gx] == 1 }) {
+            let x = Double(gx) * m.scale + m.dx
+            r.fold = Fold(top: SIMD2(x, Double(y0) * m.scale + m.dy), bottom: SIMD2(x, Double(y1) * m.scale + m.dy))
+        }
+        return r
     }
 
     /// Displacement and line position of laser line `i`, with the stretches between the outermost measured point on
@@ -554,6 +604,19 @@ public enum BookFlattener {
             if on > 0 { worst = max(worst, Double(longest) / Double(on)) }
         }
         return worst
+    }
+
+    /// The gutter column: the valley of the height profile. The fold seen in the photo (`fold`, preview column) is used
+    /// instead when there is no valley (booklet page lying as a ramp up to the fold, 2026-12-30), when the valley is
+    /// far from the middle of the paper (between a finger and the page), or when the user placed it (`trust`).
+    static func gutter(_ prof: [Double], mask: [UInt8], width w: Int, height h: Int, trust: Bool, fold: Double?) -> Int? {
+        let v = valley(prof)
+        guard let fold, fold > 10, fold < Double(w - 10) else { return v }
+        if trust { return Int(fold) }
+        guard let v else { return Int(fold) }
+        let cols = (0..<w).filter { x in stride(from: 0, to: h, by: 4).contains { mask[$0 * w + x] == 1 } }
+        guard let a = cols.first, let b = cols.last else { return v }
+        return abs(Double(v) - fold) > Double(b - a) * 0.1 ? Int(fold) : v
     }
 
     /// Lowest point between the two highest humps of a height profile (the gutter of an open book).

@@ -71,7 +71,7 @@ struct AppModelTests {
         """
         let f = try RunFixture.make(manifest: json)
         let c = try #require(f.model.captures.first)
-        #expect(c.options.flatten == false)
+        #expect(c.options.shape == .flat && c.options.fold == nil)   // "Flatten curved pages" was off
         #expect(c.options.straightenText && c.options.useCues && c.options.removeFingers && c.options.straighten)
         #expect(c.options.cues.isEmpty)
         #expect(c.removedParts == nil)
@@ -228,7 +228,7 @@ struct AppModelTests {
         await m.process(id)
         #expect(mine().map(\.part) == [1], "\(m.status)")
         #expect(m.selection == mine().first?.id)
-        m.updateCaptureOptions { $0.mode = .book }
+        m.updateCaptureOptions { $0.mode = .book; $0.fold = [CGPoint(x: 0.5, y: 0.1), CGPoint(x: 0.5, y: 0.9)] }
         await m.process(id)
         #expect(mine().map(\.part) == [2], "\(m.status)")
     }
@@ -276,6 +276,42 @@ struct AppModelTests {
         #expect(m.selectedCapture?.options.cues.count == 1 && m.selectedCue == nil)
         m.select(m.pages[0].id)   // another scan ends marking
         #expect(!m.markingCues && !m.previewIsOriginal)
+    }
+
+    @Test func foldEditing() throws {
+        let f = try RunFixture.make()
+        let m = f.model
+        m.select(m.pages[0].id)
+        m.startMarking()
+        m.startAdjustingFold()
+        #expect(m.adjustingFold && !m.markingCues && m.previewIsOriginal)
+        #expect(m.shownFold == [CGPoint(x: 0.5, y: 0.1), CGPoint(x: 0.5, y: 0.9)])   // nothing found: the middle
+        m.captures[0].foundFold = [CGPoint(x: 0.4, y: 0.2), CGPoint(x: 0.42, y: 0.8)]
+        #expect(m.shownFold[0].x == 0.4)
+        m.setFold([CGPoint(x: 0.45, y: -1), CGPoint(x: 0.46, y: 0.8)])
+        #expect(m.shownFold == [CGPoint(x: 0.45, y: 0), CGPoint(x: 0.46, y: 0.8)])   // clamped
+        // options survive saving; the found fold comes back on reset
+        let data = try JSONEncoder().encode(m.captures[0])
+        #expect(try JSONDecoder().decode(Capture.self, from: data).options == m.captures[0].options)
+        // a fold belongs to its photo: pasting options leaves it alone
+        m.copyAdjustments()
+        m.pasteAdjustments(to: [m.pages[2].id])
+        #expect(m.captures[1].options.fold == nil)
+        m.setFold(nil)
+        #expect(m.shownFold[0].x == 0.4)
+        m.select(m.pages[2].id)   // another scan ends it
+        #expect(!m.adjustingFold && !m.previewIsOriginal)
+    }
+
+    @Test func foldGrabbingAndMoving() {
+        let line = [CGPoint(x: 100, y: 10), CGPoint(x: 110, y: 210)]
+        #expect(FoldEditor.grab(line, at: CGPoint(x: 105, y: 15)) == 0)
+        #expect(FoldEditor.grab(line, at: CGPoint(x: 108, y: 205)) == 1)
+        #expect(FoldEditor.grab(line, at: CGPoint(x: 107, y: 110)) == 2)
+        #expect(FoldEditor.grab(line, at: CGPoint(x: 160, y: 110)) == nil)
+        let f = [CGPoint(x: 0.5, y: 0.25), CGPoint(x: 0.5, y: 0.75)]
+        #expect(FoldEditor.moved(f, 1, by: CGSize(width: 0.25, height: 1)) == [f[0], CGPoint(x: 0.75, y: 1)])
+        #expect(FoldEditor.moved(f, 2, by: CGSize(width: 0.25, height: 0)).allSatisfy { $0.x == 0.75 })
     }
 
     private func near(_ a: CGRect, _ x: Double, _ y: Double, _ w: Double, _ h: Double) -> Bool {

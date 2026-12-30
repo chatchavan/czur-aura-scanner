@@ -16,6 +16,7 @@ searchable PDF.
 - **Live picture** of the scanner camera, and a **Scan** button, the **foot pedal** or **Space** to capture.
 - **Book mode**: uses the Aura's laser lines to **flatten curved pages**, **splits the spread** into two pages at the
   gutter, **straightens the text lines** and **removes fingers** at the page edges.
+- **Booklets** that lie almost flat: Book mode squares up each page from its paper corners instead.
 - **Two shots per page** (optional): scan twice with your fingers in different places; the second shot fills in what
   your fingers covered.
 - **Flat mode** for single sheets.
@@ -63,6 +64,10 @@ Tips:
 ## Fixing a page
 Click a thumbnail to see the page and its options on the right:
 - **Book / Single sheet / Original** changes how that scan is processed. *Original* is the photo as taken.
+- **Page shape** (Book): *Automatic* flattens clearly curved books with the laser lines and only squares up the paper
+  corners of booklets; the line below it says which one it used. *Flat* and *Curved* force one of them.
+- **Split into two pages** cuts the spread at the fold. If the cut is in the wrong place, click **Adjust Fold…** and
+  drag the line onto the fold; *Reset Fold to Automatic* goes back.
 - **Hold ⌥** to see the original photo for a moment.
 - **Mark Straight Lines…**: drag along an edge or rule that should be straight. Click a line to select it, click it
   again to add a bend and drag the points onto the curve, press Delete to remove it. Esc or *Done Marking* ends.
@@ -100,7 +105,7 @@ Click a thumbnail to see the page and its options on the right:
 | ⌘⇧C / ⌘⇧V | Copy / paste adjustments |
 | ⌘D | Duplicate the selected pages |
 | Delete | Remove the selected marked line (while marking) |
-| Esc | Stop marking lines |
+| Esc | Stop marking lines or adjusting the fold |
 | ⌘N / ⌘O | New run / open an earlier run |
 
 ## Where your files are

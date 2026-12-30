@@ -28,7 +28,7 @@ hands, finger fill) are checked on the recorded runs only (`docs-dev/flattening.
   frame grab), `AuraModels` (still size -> model, nominal dpi).
 - `Sources/AuraCore`: copied from SnapScan (Bitmap, PDFWriter, TextRecognizer, Orientation, Deskew, PaperWhitener,
   FileNamePattern, ScanLog -> `~/Library/Logs/AuraScanner/aura.log`) + `PageEditor` (non-destructive adjustments: turn,
-  straighten, crop, brightness/contrast) and `PageExporter` (PDF with OCR layer, PNGs), `TextLines` (straightens flattened pages along printed text lines and user-marked cues; `AURA_DEBUG_TEXT=1` prints the lines).
+  straighten, crop, brightness/contrast) and `PageExporter` (PDF with OCR layer, PNGs), `Fold` (`FoldFinder`: crease in the photo; booklets are cut there without laser flattening), `TextLines` (straightens flattened pages along printed text lines and user-marked cues; `AURA_DEBUG_TEXT=1` prints the lines).
 - `Sources/AuraApp`: SwiftUI window app (`AppModel`, `Views`, `Snapshot`); layout and UI decisions in `docs-dev/ui-design.md`. Raw captures in
   `~/Library/Application Support/AuraScanner/captures/<run>/` with `captures.json` (captures, pages, edits): File >
   Open Run reopens a run. `--snapshot <dir> --sample <run folder>` renders a reopened run.
@@ -51,7 +51,8 @@ hands, finger fill) are checked on the recorded runs only (`docs-dev/flattening.
   `aura probe` (writes `Sample/probe-<date>/`), `aura get --selector 0x0a [--unit --length --request cur|len|info|min|max|def]`,
   `aura watch` (polls XU selectors, prints changes), `aura grab --out x.png [--size WxH]`,
   `aura command take-photo --yes` (ACTIVE: ask the user first).
-  `aura process --mode book|flat|raw [--no-flatten --no-split --no-deskew --no-text-lines --cue "x,y x,y"] --still s.png [--second s2.png --laser l.jpg --clean c.jpg] --out dir` (pipeline on files),
+  `aura process --mode book|flat|raw [--shape automatic|flat|curved --fold "x,y x,y" --no-split --no-deskew --no-text-lines --cue "x,y x,y"] --still s.png [--second s2.png --laser l.jpg --clean c.jpg] --out dir` (pipeline on files),
+  `aura fold still.png...` (fold line and score),
   `aura laser frame.jpg [--still s.png --overlay o.png --clean c.jpg]` (laser lines; overlay shows lines, segments,
   left-out red), `aura process ... --laser-gain --camera-height` (geometry fits), `sudo aura status --capture` (UVC status endpoint; detaches the camera).
 - Raw scans: `Sample/scans/` (git-ignored, see its README).

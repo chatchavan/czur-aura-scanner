@@ -10,7 +10,7 @@ Designed on a Claude Design canvas: "Aura Scanner layout", https://claude.ai/art
 - Inspector, live picture selected: Scan options (Scan mode Book/Flat, Two shots per page, Scan + pedal note, scan
   warning, Open Earlier Run… / Show Captures in Finder at the bottom). After shot 1 of 2: orange box, Scan Shot 2,
   Discard Shot 1.
-- Inspector, page selected: Processing › Scan N (Book / Single sheet / Original, flatten, split, fingers, 2nd shot),
+- Inspector, page selected: Processing › Scan N (Book / Single sheet / Original, page shape, split + Adjust Fold…, fingers, 2nd shot),
   Straighten (text lines, Use marked lines, Mark Straight Lines…, Level the page, Angle), Adjust page (turn, reset,
   brightness, contrast, crop insets, Remove Page…), processing notes, Copy Adjustments.
 
@@ -38,6 +38,13 @@ Designed on a Claude Design canvas: "Aura Scanner layout", https://claude.ai/art
 - Marked lines: hover previews the start point, drag draws a 2-point line; click selects (thicker), click the selected
   line to add a bend point, drag points; Delete removes; Done Marking or Esc ends. `useCues` turns them off without
   deleting them.
+- Page shape (Book; 2026-12-30) replaces the checkbox "Flatten curved pages": Automatic / Flat / Curved, with a line
+  below saying what Automatic used and why. Older runs: on opens as Automatic, off as Flat; their pages change only when
+  processed again. Rejected: one checkbox that decides by itself (can't force the laser when it decides wrong); "Split at
+  fold" under Single sheet (the user must know beforehand that Book fails, and there are two ways to the same result).
+  Text-line and marked-line straightening work on curved pages only; marked lines make Automatic choose Curved.
+- Adjust Fold… (2026-12-30): the fold as a line on the original photo; drag an end or the whole line, the pages are cut
+  again on mouse up. Stored per scan (`CaptureOptions.fold`), not pasted to other scans. Done or Esc ends.
 - Space scans from anywhere in the window and switches to the live picture.
 - Settings (Aura Scanner › Settings…): move runs older than N days to the Trash at launch (off by default); text
   recognition languages for PDF with OCR (English, French, German, Spanish, Thai, Italian, Japanese, Chinese

@@ -18,12 +18,19 @@ public enum PageProcessing {
             for x in stride(from: r.x, to: r.x + r.width, by: step) { hist[bmp.value(at: (y * bmp.width + x) * 4)] += 1 }
         }
         let t = Int(BookFlattener.otsu(hist))
+        // A dark picture on the page is paper too: everything between the first and last bright pixel of a column
+        // counts (a wide photo cut the page off above it, 2026-12-30).
         var cols = [Int](repeating: 0, count: r.width), rows = [Int](repeating: 0, count: r.height)
-        for y in stride(from: r.y, to: r.y + r.height, by: 2) {
-            for x in stride(from: r.x, to: r.x + r.width, by: 2) where bmp.value(at: (y * bmp.width + x) * 4) > t {
-                cols[x - r.x] += 1; rows[y - r.y] += 1
-            }
+        let nw = (r.width + 1) / 2, nh = (r.height + 1) / 2
+        var bright = [Bool](repeating: false, count: nw * nh)
+        for j in 0..<nh { for i in 0..<nw {
+            if bmp.value(at: ((r.y + 2 * j) * bmp.width + r.x + 2 * i) * 4) > t { bright[j * nw + i] = true; cols[2 * i] += 1 }
+        } }
+        for i in 0..<nw where cols[2 * i] > Int(Double(r.height / 2) * fraction) {
+            guard let a = (0..<nh).first(where: { bright[$0 * nw + i] }), let b = (0..<nh).last(where: { bright[$0 * nw + i] }) else { continue }
+            for j in a...b { bright[j * nw + i] = true }
         }
+        for j in 0..<nh { for i in 0..<nw where bright[j * nw + i] { rows[2 * j] += 1 } }
         let cNeed = Int(Double(r.height / 2) * fraction), rNeed = Int(Double(r.width / 2) * fraction)
         guard let (x0, x1) = longestRun(cols, need: cNeed, gap: r.width / 50),
               let (y0, y1) = longestRun(rows, need: rNeed, gap: r.height / 50) else { return nil }
@@ -71,34 +78,12 @@ public enum PageProcessing {
 
     /// Finds the sheet (largest bright region) and returns its four corners (top-left, top-right, bottom-right,
     /// bottom-left) in image pixels, y down.
-    public static func sheetCorners(_ bmp: Bitmap) -> [CGPoint]? {
-        // work on a 1/4 size mask
-        let f = 4, w = bmp.width / f, h = bmp.height / f
-        var small = [UInt8](repeating: 0, count: w * h * 4)
-        for y in 0..<h { for x in 0..<w {
-            let s = ((y * f) * bmp.width + x * f) * 4, d = (y * w + x) * 4
-            let r = bmp.pixels[s], g = bmp.pixels[s + 1], b = bmp.pixels[s + 2]
-            // hands holding the sheet are bright too: leave them out of the sheet
-            let hand = isFinger(Int(r), Int(g), Int(b))
-            small[d] = hand ? 0 : r; small[d + 1] = hand ? 0 : g; small[d + 2] = hand ? 0 : b; small[d + 3] = 255
-        } }
-        let mask = BookFlattener.pageMask(Bitmap(width: w, height: h, pixels: small))
-        var tl = (Int.max, CGPoint.zero), tr = (Int.min, CGPoint.zero), br = (Int.min, CGPoint.zero), bl = (Int.max, CGPoint.zero)
-        var count = 0
-        for y in 0..<h { for x in 0..<w where mask[y * w + x] == 1 {
-            count += 1
-            let p = CGPoint(x: x * f, y: y * f)
-            if x + y < tl.0 { tl = (x + y, p) }
-            if x + y > br.0 { br = (x + y, p) }
-            if x - y > tr.0 { tr = (x - y, p) }
-            if x - y < bl.0 { bl = (x - y, p) }
-        } }
-        guard count > w * h / 50 else { return nil }
-        return [tl.1, tr.1, br.1, bl.1]
-    }
+    public static func sheetCorners(_ bmp: Bitmap) -> [CGPoint]? { PaperOutline(bmp)?.corners }
 
     /// Perspective-corrects the sheet to an upright rectangle (CoreImage).
-    public static func straightenSheet(_ image: CGImage, corners c: [CGPoint]) -> CGImage? {
+    /// `edgeLengths`: size the result by the mean lengths of opposite edges. CoreImage guesses the proportions from the
+    /// perspective, which came out 5 % too tall for a page whose fold leans 2° (2026-12-30).
+    public static func straightenSheet(_ image: CGImage, corners c: [CGPoint], edgeLengths: Bool = false) -> CGImage? {
         let h = CGFloat(image.height)
         // CoreImage has y up
         func ci(_ p: CGPoint) -> CIVector { CIVector(x: p.x, y: h - p.y) }
@@ -108,8 +93,27 @@ public enum PageProcessing {
         f.setValue(ci(c[1]), forKey: "inputTopRight")
         f.setValue(ci(c[2]), forKey: "inputBottomRight")
         f.setValue(ci(c[3]), forKey: "inputBottomLeft")
-        guard let out = f.outputImage else { return nil }
+        guard var out = f.outputImage else { return nil }
+        if edgeLengths, out.extent.width > 0, out.extent.height > 0 {
+            func d(_ a: CGPoint, _ b: CGPoint) -> CGFloat { hypot(a.x - b.x, a.y - b.y) }
+            let w = ((d(c[0], c[1]) + d(c[3], c[2])) / 2).rounded(), h = ((d(c[0], c[3]) + d(c[1], c[2])) / 2).rounded()
+            out = out.transformed(by: CGAffineTransform(translationX: -out.extent.minX, y: -out.extent.minY)
+                .concatenating(CGAffineTransform(scaleX: w / out.extent.width, y: h / out.extent.height)))
+            return CIContext().createCGImage(out, from: CGRect(x: 0, y: 0, width: w, height: h))
+        }
         return CIContext().createCGImage(out, from: out.extent)
+    }
+
+    /// The pages of a flat booklet: each side of the fold is squared up on its own (paper corners on the outside, the
+    /// ends of the fold on the inside). Nil when no paper is found or the fold misses it.
+    public static func splitAtFold(_ bmp: Bitmap, _ image: CGImage, fold: Fold) -> [CGImage]? {
+        guard let o = PaperOutline(bmp), let f = o.onPaper(fold) else { return nil }
+        let c = o.corners, top = CGPoint(x: f.top.x, y: f.top.y), bottom = CGPoint(x: f.bottom.x, y: f.bottom.y)
+        let least = Double(bmp.width) / 50
+        guard min(top.x - c[0].x, bottom.x - c[3].x, c[1].x - top.x, c[2].x - bottom.x) > least,
+              let left = straightenSheet(image, corners: [c[0], top, bottom, c[3]], edgeLengths: true),
+              let right = straightenSheet(image, corners: [top, c[1], c[2], bottom], edgeLengths: true) else { return nil }
+        return [left, right]
     }
 
     // MARK: Fingers

@@ -51,6 +51,13 @@ enum Snapshot {
                 render(ContentView(model: model), to: dir.appendingPathComponent("6-marking.png"))
                 model.stopMarking()
             }
+            if let p = model.pages.first(where: { pg in model.captures.first { $0.id == pg.captureID }.map { $0.options.mode == .book } ?? false }) {
+                model.select(p.id)
+                model.startAdjustingFold()
+                RunLoop.main.run(until: Date().addingTimeInterval(2))   // the fold is looked for in the background
+                render(ContentView(model: model), to: dir.appendingPathComponent("8-fold.png"))
+                model.stopAdjustingFold()
+            }
             render(SettingsView(), to: dir.appendingPathComponent("7-settings.png"), size: CGSize(width: 560, height: 430))
             return
         }
