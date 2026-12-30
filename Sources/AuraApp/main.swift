@@ -34,6 +34,11 @@ struct AuraScannerApp: App {
                 .keyboardShortcut("d")
                 .disabled(!model.canDuplicate(model.selectedPages.map(\.id)))
             }
+            CommandGroup(after: .toolbar) {   // View menu
+                Button("Reveal in Finder") { model.revealInFinder(model.selectedPages.map(\.id)) }
+                    .disabled(model.selectedIDs.isEmpty)
+                Divider()
+            }
         }
         Settings {
             SettingsView()

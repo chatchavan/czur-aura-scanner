@@ -79,6 +79,8 @@ Click a thumbnail to see the page and its options on the right:
 - Click a thumbnail to select it, **Shift-click** for a range, **⌘-click** to add or remove one; **All** / **None**.
 - Right-click thumbnails to **move** them, **Exclude from Export** (an X; reversible) or **Remove** them (their images
   go to the Trash).
+- **Reveal in Finder** (right-click or the View menu) shows the image files of the selected pages: the processed pages
+  without your turn, crop, brightness and contrast edits. Use Export for the edited pages.
 - **Export ▾** writes the selected pages, or all pages when none is selected: **PDF…**, **PDF with OCR…**, **PNG…**.
   Excluded pages are always left out. The dialog opens where you exported last.
 

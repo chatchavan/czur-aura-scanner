@@ -28,6 +28,8 @@ Designed on a Claude Design canvas: "Aura Scanner layout", https://claude.ai/art
   number, so the numbers of later scans skip one. Duplicating one page of a spread gives only that page; as Single
   sheet, Original or unsplit it shows the whole photo, and split again only that page returns (`removedParts` applies
   only when processing gives several pages; before, such a page vanished).
+- Reveal in Finder (View menu, thumbnail menu; 2026-12-30): selects the processed page images (`page-NNN-k-vV.png`),
+  not the original photos; page edits are not in these files.
 - Hold ⌥: show the original photo while held (replaces the Show original photo toggle).
 - Crop: handles on the page (corners/edges move a side, inside moves the frame); the inset sliders stay.
   Settings › Maximum crop on each side (one value, 5-90 %, default 75; 2026-12-30) is the range of the sliders only: a

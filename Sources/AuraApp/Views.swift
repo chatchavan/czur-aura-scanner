@@ -295,6 +295,7 @@ struct Thumbnail: View {
             .disabled(model.copied == nil)
         Button("Duplicate \(pagesText)") { model.duplicatePages(ids) }
             .disabled(!model.canDuplicate(ids))
+        Button("Reveal in Finder") { model.revealInFinder(ids) }
         Divider()
         Button("Move Left") { model.move(page.id, by: -1) }.disabled(number == 1)
         Button("Move Right") { model.move(page.id, by: 1) }.disabled(number == model.pages.count)

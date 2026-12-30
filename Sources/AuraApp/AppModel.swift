@@ -725,6 +725,17 @@ final class AppModel {
         NSWorkspace.shared.open(FileManager.default.fileExists(atPath: workDir.path) ? workDir : Self.runsDir)
     }
 
+    /// The page images Reveal in Finder shows (as processed, without the page edits); files deleted in Finder are left out.
+    func revealableFiles(_ ids: [ScannedPage.ID]) -> [URL] {
+        pages.filter { ids.contains($0.id) }.map(\.rawURL).filter { FileManager.default.fileExists(atPath: $0.path) }
+    }
+
+    func revealInFinder(_ ids: [ScannedPage.ID]) {
+        let files = revealableFiles(ids)
+        guard !files.isEmpty else { status = "The page image is no longer in the run folder."; return }
+        NSWorkspace.shared.activateFileViewerSelecting(files)
+    }
+
     // MARK: Selection
 
     /// Selects one page (nil: the live picture).

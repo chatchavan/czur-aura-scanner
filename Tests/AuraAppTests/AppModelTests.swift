@@ -190,6 +190,17 @@ struct AppModelTests {
         #expect(m.captures[3].options.cues.count == 1)   // same photo: the marked line comes along
     }
 
+    @Test func revealsTheSelectedPageImages() throws {
+        let f = try RunFixture.make()
+        let m = f.model
+        #expect(m.revealableFiles([m.pages[0].id, m.pages[2].id]).map(\.lastPathComponent) == ["page-001-1-v1.png", "page-002-1-v1.png"])
+        #expect(m.revealableFiles([]).isEmpty)
+        try FileManager.default.removeItem(at: m.pages[2].rawURL)
+        #expect(m.revealableFiles([m.pages[2].id]).isEmpty)
+        m.revealInFinder([m.pages[2].id])   // nothing to show: Finder is not opened
+        #expect(m.status == "The page image is no longer in the run folder.")
+    }
+
     @Test func failedDuplicateLeavesNothingBehind() throws {
         let f = try RunFixture.make()
         let m = f.model
