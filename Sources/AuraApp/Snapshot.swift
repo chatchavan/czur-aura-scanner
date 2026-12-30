@@ -51,7 +51,7 @@ enum Snapshot {
                 render(ContentView(model: model), to: dir.appendingPathComponent("6-marking.png"))
                 model.stopMarking()
             }
-            render(SettingsView(), to: dir.appendingPathComponent("7-settings.png"), size: CGSize(width: 560, height: 330))
+            render(SettingsView(), to: dir.appendingPathComponent("7-settings.png"), size: CGSize(width: 560, height: 430))
             return
         }
         let files = ((try? FileManager.default.contentsOfDirectory(at: sample, includingPropertiesForKeys: nil)) ?? [])

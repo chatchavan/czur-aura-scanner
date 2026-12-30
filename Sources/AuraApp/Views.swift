@@ -541,14 +541,7 @@ struct PageInspector: View {
                 let c = a.crop
                 return [c.minX, c.minY, 1 - c.maxX, 1 - c.maxY][edge] * 100
             },
-            set: { v in
-                model.updateAdjustments { adj in
-                    var l = adj.crop.minX, t = adj.crop.minY, r = 1 - adj.crop.maxX, b = 1 - adj.crop.maxY
-                    let f = min(max(v / 100, 0), 0.45)
-                    switch edge { case 0: l = f; case 1: t = f; case 2: r = f; default: b = f }
-                    adj.crop = CGRect(x: l, y: t, width: 1 - l - r, height: 1 - t - b)
-                }
-            })
+            set: { v in model.updateAdjustments { $0.crop = CropEditor.inset($0.crop, edge: edge, to: v / 100) } })
     }
 
     private var adjustSection: some View {
@@ -566,10 +559,10 @@ struct PageInspector: View {
             slider("Brightness", adjustment(\.brightness), -0.5...0.5, "%.2f")
             slider("Contrast", adjustment(\.contrast), 0.5...2, "%.2f")
             caption("Crop (inset %)")
-            slider("Left", cropBinding(0), 0...45, "%.0f")
-            slider("Top", cropBinding(1), 0...45, "%.0f")
-            slider("Right", cropBinding(2), 0...45, "%.0f")
-            slider("Bottom", cropBinding(3), 0...45, "%.0f")
+            CropSlider(title: "Left", value: cropBinding(0))
+            CropSlider(title: "Top", value: cropBinding(1))
+            CropSlider(title: "Right", value: cropBinding(2))
+            CropSlider(title: "Bottom", value: cropBinding(3))
             Button(role: .destructive) {
                 if let id = model.selection { model.pendingRemoval = [id] }
             } label: {
@@ -588,6 +581,26 @@ struct PageInspector: View {
             Text(title).frame(width: 72, alignment: .leading)
             Slider(value: value, in: range)
             Text(String(format: fmt, value.wrappedValue)).monospacedDigit().frame(width: 44, alignment: .trailing)
+        }
+        .font(.callout)
+    }
+}
+
+/// A crop inset in percent, up to Settings > Maximum crop; further if the crop handles already went beyond it.
+private struct CropSlider: View {
+    let title: String
+    @Binding var value: Double
+    @AppStorage(AppModel.cropMaxKey) private var maximum = AppModel.defaultCropMax
+    /// The upper end when the drag started: it must not shrink with the value under the pointer.
+    @State private var dragUpper: Double?
+
+    var body: some View {
+        HStack {
+            Text(title).frame(width: 72, alignment: .leading)
+            Slider(value: $value, in: 0...(dragUpper ?? AppModel.cropSliderUpper(maximum: maximum, value: value))) { editing in
+                dragUpper = editing ? AppModel.cropSliderUpper(maximum: maximum, value: value) : nil
+            }
+            Text(String(format: "%.0f", value)).monospacedDigit().frame(width: 44, alignment: .trailing)
         }
         .font(.callout)
     }
@@ -658,7 +671,7 @@ struct CropEditor: View {
                 let s = start ?? crop
                 if start == nil { start = s }
                 let d = CGSize(width: v.translation.width / max(1, size.width), height: v.translation.height / max(1, size.height))
-                model.setCrop(Self.clamped(change(s, d), moving: s.size), final: false)
+                model.setCrop(Self.clamped(change(s, d), from: s), final: false)
             }
             .onEnded { _ in
                 model.setCrop(crop, final: true)
@@ -666,21 +679,31 @@ struct CropEditor: View {
             }
     }
 
-    /// Keeps the crop inside the page, at least 10 % in each direction and each inset at most 45 %.
-    static func clamped(_ r: CGRect, moving size: CGSize) -> CGRect {
-        var r = r.standardized
-        if abs(r.width - size.width) < 1e-9 && abs(r.height - size.height) < 1e-9 {
+    /// Smallest crop in each direction, as a fraction of the page.
+    static let minSize = 0.1
+
+    /// Keeps the crop inside the page and at least `minSize` in each direction. Settings > Maximum crop limits only the
+    /// sliders, not the handles. `start` is the crop when the drag began: the sides that did not move stay put.
+    static func clamped(_ r: CGRect, from start: CGRect) -> CGRect {
+        // size, not width/maxX: those hide that a side was dragged past the opposite one (negative size)
+        if abs(r.size.width - start.width) < 1e-9 && abs(r.size.height - start.height) < 1e-9 {
             // a move: keep the size
-            r.origin.x = min(max(r.minX, 0), 1 - r.width)
-            r.origin.y = min(max(r.minY, 0), 1 - r.height)
-            return r
+            return CGRect(x: min(max(r.origin.x, 0), 1 - start.width), y: min(max(r.origin.y, 0), 1 - start.height),
+                          width: start.width, height: start.height)
         }
-        var l = min(max(r.minX, 0), 0.45), t = min(max(r.minY, 0), 0.45)
-        var rt = min(max(r.maxX, 0.55), 1), b = min(max(r.maxY, 0.55), 1)
-        if rt - l < 0.1 { rt = l + 0.1 }
-        if b - t < 0.1 { b = t + 0.1 }
-        l = max(0, l); t = max(0, t)
+        let side = { (lo: Double, hi: Double, startLo: Double) -> (Double, Double) in
+            abs(lo - startLo) > 1e-9 ? (max(0, min(lo, hi - minSize)), hi) : (lo, min(1, max(hi, lo + minSize)))
+        }
+        let (l, rt) = side(r.origin.x, r.origin.x + r.size.width, start.minX)
+        let (t, b) = side(r.origin.y, r.origin.y + r.size.height, start.minY)
         return CGRect(x: l, y: t, width: rt - l, height: b - t)
+    }
+
+    /// The crop with one inset (0 left, 1 top, 2 right, 3 bottom; fraction of the page) changed; the others stay.
+    static func inset(_ c: CGRect, edge: Int, to value: Double) -> CGRect {
+        var i = [c.minX, c.minY, 1 - c.maxX, 1 - c.maxY]
+        i[edge] = max(0, min(value, 1 - i[(edge + 2) % 4] - minSize))
+        return CGRect(x: i[0], y: i[1], width: 1 - i[0] - i[2], height: 1 - i[1] - i[3])
     }
 
     enum Handle: CaseIterable {
@@ -858,6 +881,8 @@ struct SettingsView: View {
     @AppStorage(AppModel.autoTrashDaysKey) private var days = 30
     @AppStorage(AppModel.ocrLanguagesKey) private var languages = AppModel.defaultOCRLanguages
 
+    @AppStorage(AppModel.cropMaxKey) private var cropMax = AppModel.defaultCropMax
+
     private func languageBinding(_ code: String) -> Binding<Bool> {
         Binding(
             get: { languages.split(separator: ",").contains(Substring(code)) },
@@ -885,6 +910,19 @@ struct SettingsView: View {
                 .font(.caption).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
                 .padding(.leading, 20)
+            Divider().padding(.vertical, 10)
+            HStack(spacing: 6) {
+                Text("Maximum crop on each side:")
+                TextField("Maximum crop", value: $cropMax, format: .number)
+                    .labelsHidden()
+                    .frame(width: 48)
+                    .multilineTextAlignment(.trailing)
+                    .onChange(of: cropMax) { _, v in cropMax = AppModel.clampedCropMax(v) }
+                Text("%")
+            }
+            Text("The range of the crop sliders, 5 to 90 %. A lower maximum makes small crops easier to set. The crop handles on the page are not limited.")
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
             Divider().padding(.vertical, 10)
             Text("Text recognition languages").font(.headline)
             LazyVGrid(columns: [GridItem(.fixed(200), alignment: .leading), GridItem(.fixed(200), alignment: .leading)],

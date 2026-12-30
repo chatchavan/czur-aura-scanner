@@ -956,6 +956,12 @@ final class AppModel {
     static let autoTrashKey = "autoTrashEnabled", autoTrashDaysKey = "autoTrashDays"
     static let ocrLanguagesKey = "ocrLanguages", exportFolderKey = "exportFolder"
 
+    /// Settings > Maximum crop on each side, percent: the range of the crop sliders (the handles are not limited).
+    static let cropMaxKey = "cropMaxPercent", defaultCropMax = 75
+    static func clampedCropMax(_ v: Int) -> Int { min(90, max(5, v)) }
+    /// Upper end of a crop slider: the maximum, or the current inset when that is larger.
+    static func cropSliderUpper(maximum: Int, value: Double) -> Double { max(Double(clampedCropMax(maximum)), value) }
+
     /// Settings > Text recognition languages: Vision codes in the order shown.
     static let ocrChoices: [(code: String, name: String)] = [
         ("en-US", "English"), ("fr-FR", "French"), ("de-DE", "German"), ("es-ES", "Spanish"),

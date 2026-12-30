@@ -190,13 +190,34 @@ struct AppModelTests {
         #expect(!m.markingCues && !m.previewIsOriginal)
     }
 
+    private func near(_ a: CGRect, _ x: Double, _ y: Double, _ w: Double, _ h: Double) -> Bool {
+        abs(a.minX - x) < 1e-9 && abs(a.minY - y) < 1e-9 && abs(a.width - w) < 1e-9 && abs(a.height - h) < 1e-9
+    }
+
     @Test func cropClamping() {
-        let moved = CropEditor.clamped(CGRect(x: 0.7, y: -0.1, width: 0.5, height: 0.5), moving: CGSize(width: 0.5, height: 0.5))
-        #expect(moved == CGRect(x: 0.5, y: 0, width: 0.5, height: 0.5))
-        let resized = CropEditor.clamped(CGRect(x: 0.6, y: 0.2, width: 0.02, height: 0.7), moving: CGSize(width: 1, height: 1))
-        #expect(resized.minX == 0.45)                 // insets at most 45 %
-        #expect(abs(resized.maxX - 0.62) < 1e-9)       // right side unchanged
-        #expect(resized.minY == 0.2 && abs(resized.maxY - 0.9) < 1e-9)
+        let half = CGRect(x: 0.2, y: 0.2, width: 0.5, height: 0.5)
+        #expect(near(CropEditor.clamped(CGRect(x: 0.7, y: -0.1, width: 0.5, height: 0.5), from: half), 0.5, 0, 0.5, 0.5))
+        // handles are not limited by the slider maximum, and stop 10 % before the side that did not move
+        let full = CGRect(x: 0, y: 0, width: 1, height: 1)
+        let drag = { (h: CropEditor.Handle, dx: Double, dy: Double, s: CGRect) in
+            CropEditor.clamped(h.apply(CGSize(width: dx, height: dy), to: s), from: s)
+        }
+        #expect(near(drag(.left, 0.8, 0, full), 0.8, 0, 0.2, 1))
+        #expect(near(drag(.left, 1.5, 0, full), 0.9, 0, 0.1, 1))
+        #expect(near(drag(.right, -0.9, 0, half), 0.2, 0.2, 0.1, 0.5))      // dragged past the left side
+        #expect(near(drag(.topLeft, 0.9, -0.9, half), 0.6, 0, 0.1, 0.7))
+        #expect(near(drag(.bottomRight, 0.9, 0.9, half), 0.2, 0.2, 0.8, 0.8))
+    }
+
+    @Test func cropSliders() {
+        let full = CGRect(x: 0, y: 0, width: 1, height: 1)
+        let left = CropEditor.inset(full, edge: 0, to: 0.75)
+        #expect(near(left, 0.75, 0, 0.25, 1))
+        #expect(near(CropEditor.inset(left, edge: 2, to: 0.75), 0.75, 0, 0.1, 1))   // 10 % of the page stays
+        #expect(near(CropEditor.inset(full, edge: 3, to: 0.5), 0, 0, 1, 0.5))
+        #expect(AppModel.clampedCropMax(0) == 5 && AppModel.clampedCropMax(100) == 90)
+        #expect(AppModel.cropSliderUpper(maximum: 20, value: 10) == 20)
+        #expect(AppModel.cropSliderUpper(maximum: 20, value: 60) == 60)             // set with the handles
     }
 
     @Test func nearestSegmentOfALine() throws {

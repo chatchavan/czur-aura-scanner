@@ -66,7 +66,8 @@ Click a thumbnail to see the page and its options on the right:
 - **Hold ⌥** to see the original photo for a moment.
 - **Mark Straight Lines…**: drag along an edge or rule that should be straight. Click a line to select it, click it
   again to add a bend and drag the points onto the curve, press Delete to remove it. Esc or *Done Marking* ends.
-- **Adjust page**: turn, brightness, contrast and crop. Drag the crop handles on the page or use the sliders.
+- **Adjust page**: turn, brightness, contrast and crop. Drag the crop handles on the page or use the sliders
+  (their range is set in Settings).
 - **Copy Adjustments** (⌘⇧C), select other thumbnails, then **Paste Adjustments** (⌘⇧V or right-click): copies the
   page edits and the processing options.
 
@@ -81,6 +82,8 @@ Click a thumbnail to see the page and its options on the right:
 **Aura Scanner › Settings…** (⌘,):
 - **Text recognition languages** for PDF with OCR (English, German and Thai by default; fewer languages are faster and
   more accurate).
+- **Maximum crop on each side**: the range of the crop sliders (75 % by default, 5 to 90 %). A lower maximum makes small
+  crops easier to set. The crop handles on the page are not limited.
 - **Automatically move past captures to the Trash** after a number of days (off by default; checked at launch).
 
 ## Keyboard

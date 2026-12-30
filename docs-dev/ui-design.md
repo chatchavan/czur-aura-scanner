@@ -24,6 +24,9 @@ Designed on a Claude Design canvas: "Aura Scanner layout", https://claude.ai/art
   stay with their own photo. Changed scans are processed again.
 - Hold ⌥: show the original photo while held (replaces the Show original photo toggle).
 - Crop: handles on the page (corners/edges move a side, inside moves the frame); the inset sliders stay.
+  Settings › Maximum crop on each side (one value, 5-90 %, default 75; 2026-12-30) is the range of the sliders only: a
+  low value gives fine control, and the handles still crop freely. A slider extends to the current inset if that is
+  larger, fixed during a drag. At least 10 % of the page always stays (it was 45 % per side everywhere before).
 - Marked lines: hover previews the start point, drag draws a 2-point line; click selects (thicker), click the selected
   line to add a bend point, drag points; Delete removes; Done Marking or Esc ends. `useCues` turns them off without
   deleting them.
