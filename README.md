@@ -54,7 +54,7 @@ Other targets: `make help`.
 ## Scanning a book
 1. Choose **Scan mode: Book**. Open the book on the black mat, the spine under the middle line.
 2. Press the **pedal** (or Space, or Scan). The Aura shows its laser lines for a moment; keep the book still.
-3. The two pages appear in the strip at the bottom. Turn the page and press the pedal again.
+3. The two pages appear in the strip at the bottom, which scrolls to show them. Turn the page and press the pedal again.
 
 Tips:
 - Hold the pages at the edges; fingers there are painted out. For fingers that cover text, turn on **Two shots per

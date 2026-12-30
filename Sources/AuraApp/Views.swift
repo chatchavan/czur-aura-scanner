@@ -219,17 +219,24 @@ struct PageStrip: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            ScrollView(.horizontal) {
-                LazyHStack(spacing: 12) {
-                    if model.pages.isEmpty {
-                        Text("Scanned pages appear here.").foregroundStyle(.secondary).padding(.leading, 4)
+            ScrollViewReader { strip in
+                ScrollView(.horizontal) {
+                    LazyHStack(spacing: 12) {
+                        if model.pages.isEmpty {
+                            Text("Scanned pages appear here.").foregroundStyle(.secondary).padding(.leading, 4)
+                        }
+                        ForEach(Array(model.pages.enumerated()), id: \.element.id) { i, page in
+                            Thumbnail(model: model, page: page, number: i + 1)
+                        }
                     }
-                    ForEach(Array(model.pages.enumerated()), id: \.element.id) { i, page in
-                        Thumbnail(model: model, page: page, number: i + 1)
-                    }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 8)
                 }
-                .padding(.horizontal, 6)
-                .padding(.vertical, 8)
+                // Keep the current page in view. A new scan selects its last page, so its thumbnails show without
+                // touching the Mac. Scrolls only as far as needed: not at all when the thumbnail is visible.
+                .onChange(of: model.selection) { _, id in
+                    if let id { withAnimation { strip.scrollTo(id) } }
+                }
             }
             VStack(spacing: 8) {
                 HStack(spacing: 6) {

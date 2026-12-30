@@ -1,6 +1,7 @@
 import AppKit
 import AuraCore
 import Foundation
+import SwiftUI
 import Testing
 @testable import AuraApp
 
@@ -276,6 +277,41 @@ struct AppModelTests {
         #expect(m.selectedCapture?.options.cues.count == 1 && m.selectedCue == nil)
         m.select(m.pages[0].id)   // another scan ends marking
         #expect(!m.markingCues && !m.previewIsOriginal)
+    }
+
+    /// The strip follows the current page: a new page at the end comes into view (a scan selects its last page).
+    @Test func stripScrollsToTheSelectedPage() async throws {
+        let m = try RunFixture.make().model
+        let img = RunFixture.image()
+        func add() { var p = ScannedPage(rawURL: m.pages[0].rawURL, dpi: 300); p.thumbnail = img; m.pages.append(p) }
+        for _ in 0..<20 { add() }
+        let size = NSSize(width: 700, height: 120)
+        let host = NSHostingView(rootView: PageStrip(model: m).frame(width: size.width, height: size.height))
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host   // never shown
+        func scroller(_ v: NSView) -> NSScrollView? { (v as? NSScrollView) ?? v.subviews.lazy.compactMap(scroller).first }
+        func settle() async throws { for _ in 0..<15 { host.layoutSubtreeIfNeeded(); try await Task.sleep(for: .milliseconds(60)) } }
+        try await settle()
+        let view = try #require(scroller(host))
+        let atEnd = { () -> Bool in view.documentVisibleRect.maxX >= (view.documentView?.frame.width ?? .infinity) - 10 }
+        #expect(!atEnd() && view.documentVisibleRect.minX < 1)
+        m.select(m.pages.last?.id)
+        try await settle()
+        #expect(atEnd(), "\(view.documentVisibleRect) of \(view.documentView?.frame.width ?? 0)")
+        // as after a scan: the live picture is current, then two pages are added and the last one is selected
+        m.select(nil)
+        add(); add()
+        m.select(m.pages.last?.id)
+        try await settle()
+        #expect(atEnd(), "\(view.documentVisibleRect) of \(view.documentView?.frame.width ?? 0)")
+        let x = view.documentVisibleRect.minX
+        m.select(m.pages[m.pages.count - 2].id)   // already visible: stays put
+        try await settle()
+        #expect(abs(view.documentVisibleRect.minX - x) < 1)
+        m.select(m.pages[0].id)
+        try await settle()
+        #expect(view.documentVisibleRect.minX < 10)
     }
 
     @Test func foldEditing() throws {
