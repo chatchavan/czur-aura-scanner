@@ -1,10 +1,10 @@
 # CZUR Aura scanner (native macOS app)
 
 Self-contained macOS app for the CZUR Aura overhead book scanner (USB 04fc:1101, UVC camera + vendor extension unit).
-No CZUR software or network needed. Status 2026-12-07: the 2026-12-05 window layout (`docs-dev/ui-design.md`) ran with the scanner:
-Book and Flat scans, pedal, Space, two shots, CZUR warning, live-picture recovery work. Fixes from that session (colored print,
-hands, finger fill) are checked on the recorded runs only (`docs-dev/flattening.md`, "Colored print"). Regression tests:
-`Tests/AuraCoreTests/ColoredPrintTests.swift`.
+No CZUR software or network needed. Status 2026-12-30, tested by the user with the scanner: Book and
+Flat scans, pedal, Space, two shots (also on colored pages), flat booklets (`docs-dev/flattening.md`, "Flat booklets"),
+Adjust Fold, page strip scrolling and arrow keys. Regression tests: `Tests/AuraCoreTests/ColoredPrintTests.swift`,
+`FlatBookletTests.swift`.
 
 ## Read first
 - `docs-dev/WP0-research.md`: device facts, the decoded CZUR command set, feasibility, first-session checklist, decisions.
@@ -17,7 +17,7 @@ hands, finger fill) are checked on the recorded runs only (`docs-dev/flattening.
   the device act (take photo, laser); read-only GET_CUR probes are fine.
 - CZUR Scanner.app may be run as a reference only with networking off; never sign in or enter a serial.
   Its root helper (`/Library/PrivilegedHelperTools/com.czur.device.helper`) may hold the device: quit CZUR Scanner first.
-- Repo: github.com/chatchavan/czur-aura-scanner (private). README is for Aura owners; keep it in step with the UI.
+- Repo: github.com/chatchavan/czur-aura-scanner (public: every push publishes). README is for Aura owners; keep it in step with the UI.
 - The app makes no network calls. Design docs go in `docs-dev/`. US English UI.
 
 ## Layout
